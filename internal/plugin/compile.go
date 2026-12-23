@@ -22,6 +22,7 @@ type resolvedHook struct {
 type pluginHooks struct {
 	channels           resolvedHook
 	homeFeed           resolvedHook
+	favoritesFeed      resolvedHook
 	browseCatalog      resolvedHook
 	suggest            resolvedHook
 	shortDramaFeed     resolvedHook
@@ -116,6 +117,7 @@ func resolveAllHooks(mod *moejs.Module) pluginHooks {
 	return pluginHooks{
 		channels:           resolveOneHook(mod, "channels"),
 		homeFeed:           resolveOneHook(mod, "homeFeed"),
+		favoritesFeed:      resolveOneHook(mod, "favoritesFeed"),
 		browseCatalog:      resolveOneHook(mod, "browseCatalog"),
 		suggest:            resolveOneHook(mod, "suggest"),
 		shortDramaFeed:     resolveOneHook(mod, "shortDramaFeed"),

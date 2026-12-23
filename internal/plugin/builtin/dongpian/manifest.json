@@ -25,7 +25,8 @@
     "suggest",
     "danmaku",
     "ai_search",
-    "cookie_auth"
+    "cookie_auth",
+    "favorites"
   ],
   "channels": [
     { "id": "home", "title": "推荐", "kind": "shelves" },
@@ -34,7 +35,8 @@
     { "id": "series", "title": "剧集", "kind": "grid" },
     { "id": "anime", "title": "动漫", "kind": "grid" },
     { "id": "variety", "title": "综艺", "kind": "grid" },
-    { "id": "calendar", "title": "追剧表", "kind": "shelves" }
+    { "id": "calendar", "title": "追剧表", "kind": "shelves" },
+    { "id": "mine", "title": "我的收藏", "kind": "shelves" }
   ],
   "routes": [
     { "id": "auto", "name": "智能优选", "providerId": "" },

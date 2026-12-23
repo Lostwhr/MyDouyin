@@ -403,6 +403,82 @@ func TestDongpianCatalogFeedsDetailEpisodesAndCalendar(t *testing.T) {
 	}
 }
 
+func TestDongpianFavoritesFeed(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			if err := verifyDongpianHMAC(r, testDongpianDefaultHMACSecret); err != nil {
+				http.Error(w, err.Error(), http.StatusUnauthorized)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/users/me":
+			_, _ = io.WriteString(w, `{"id":"u_1","display_name":"懂片影迷","role":"user"}`)
+		case "/v1/users/me/favorites":
+			if !strings.Contains(r.Header.Get("Cookie"), "ai_movie_session=") {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":{"message":"please sign in"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{
+				"object":"user.favorites.list",
+				"items":[{
+					"id":"fav_1",
+					"variant_id":"av_fav_series",
+					"title":"凡人修仙传",
+					"poster_url":"https://img.example/fav1.webp",
+					"content_kind":"anime",
+					"year":2020,
+					"card":{
+						"id":"av_fav_series",
+						"variant_id":"av_fav_series",
+						"title":"凡人修仙传",
+						"poster_url":"https://img.example/fav1.webp",
+						"content_kind":"anime",
+						"year":2020,
+						"area":"中国大陆",
+						"genres":["动画"],
+						"remarks":"更新至203集",
+						"score":"9.6"
+					}
+				}],
+				"next_cursor":"fav_cur_2",
+				"meta":{"limit":24,"returned_count":1,"total_count":1}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	inst := newTestDongpianInstance(t, srv.URL, t.TempDir())
+
+	// Signed out asks for sign-in instead of relaying a raw 401.
+	if _, err := inst.FavoritesFeed(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "请先登录") {
+		t.Fatalf("signed-out FavoritesFeed err = %v, want sign-in message", err)
+	}
+
+	if err := inst.ImportCookie("ai_movie_session=fav_sess"); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	feed, err := inst.FavoritesFeed(context.Background(), "")
+	if err != nil {
+		t.Fatalf("FavoritesFeed: %v", err)
+	}
+	if len(feed.Sections) != 1 || feed.Sections[0].Title != "我的收藏（1）" || len(feed.Sections[0].Cards) != 1 {
+		t.Fatalf("favorites feed = %+v", feed)
+	}
+	card := feed.Sections[0].Cards[0]
+	if card.ID != "av_fav_series" || card.Title != "凡人修仙传" || card.ContentKind != "anime" || card.PosterURL != "https://img.example/fav1.webp" || card.Remarks != "更新至203集" {
+		t.Fatalf("favorite card = %+v", card)
+	}
+	if !feed.HasMore || feed.NextCursor != "fav_cur_2" {
+		t.Fatalf("favorites paging = %+v", feed)
+	}
+}
+
 func TestDongpianResolvePlayableOfficialDirectAndQuotaFallback(t *testing.T) {
 	t.Parallel()
 	var quotaExhausted atomic.Bool

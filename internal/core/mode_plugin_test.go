@@ -88,6 +88,26 @@ func (f *fakeDongpianInstance) HomeFeed(_ context.Context, cursor string) (plugi
 	}, nil
 }
 
+func (f *fakeDongpianInstance) FavoritesFeed(_ context.Context, cursor string) (plugin.HomeFeed, error) {
+	f.mu.Lock()
+	signedIn := f.cookie != ""
+	f.mu.Unlock()
+	if !signedIn {
+		return plugin.HomeFeed{}, errors.New("dongpian: 请先登录懂片帝后查看我的收藏")
+	}
+	cards := []plugin.CatalogCard{
+		{ID: "av_fanren_s1", Title: "凡人修仙传", ContentKind: "anime", Year: 2020, PosterURL: "https://gimg0.baidu.com/fanren.webp"},
+	}
+	if cursor == "fav2" {
+		cards = []plugin.CatalogCard{{ID: "av_movie_interstellar", Title: "星际穿越", ContentKind: "movie", Year: 2014}}
+	}
+	return plugin.HomeFeed{
+		Sections:   []plugin.FeedSection{{ID: "favorites", Title: "我的收藏", Cards: cards}},
+		NextCursor: "fav2",
+		HasMore:    cursor == "",
+	}, nil
+}
+
 func (f *fakeDongpianInstance) BrowseCatalog(_ context.Context, q plugin.BrowseQuery) (plugin.BrowsePage, error) {
 	if q.Query != "" {
 		if strings.Contains(q.Query, "凡人") {
@@ -410,7 +430,7 @@ func TestModePluginDongpianVerticalSliceAndEndpoints(t *testing.T) {
 	if st := call(t, c, "GET", "/api/v1/modes/dongpian/channels", nil, &chResp); st != http.StatusOK {
 		t.Fatalf("channels status = %d", st)
 	}
-	wantChIDs := []string{"home", "short", "movie", "series", "anime", "variety", "calendar"}
+	wantChIDs := []string{"home", "short", "movie", "series", "anime", "variety", "calendar", "mine"}
 	if len(chResp.Channels) != len(wantChIDs) {
 		t.Fatalf("channels = %+v", chResp.Channels)
 	}
@@ -419,7 +439,7 @@ func TestModePluginDongpianVerticalSliceAndEndpoints(t *testing.T) {
 			t.Fatalf("channel[%d] = %+v, want ID %q", i, chResp.Channels[i], wantID)
 		}
 	}
-	if chResp.Channels[1].Kind != "short_feed" || chResp.Channels[2].Kind != "grid" || chResp.Channels[6].Kind != "shelves" {
+	if chResp.Channels[1].Kind != "short_feed" || chResp.Channels[2].Kind != "grid" || chResp.Channels[6].Kind != "shelves" || chResp.Channels[7].Kind != "shelves" {
 		t.Fatalf("unexpected channel kinds: %+v", chResp.Channels)
 	}
 
@@ -431,6 +451,28 @@ func TestModePluginDongpianVerticalSliceAndEndpoints(t *testing.T) {
 	if len(homeFeed.Shelves) != 1 || homeFeed.Shelves[0].Aspect != Aspect2x3 || homeFeed.Shelves[0].Items[0].ID != "av_fanren_s1" || !homeFeed.HasMore || homeFeed.NextCursor != "c2" {
 		t.Fatalf("home feed = %+v", homeFeed)
 	}
+
+	// 2a. 我的收藏: signed out asks for sign-in (need_login), signed in lists
+	// the account's favorites as the 「我的收藏」 shelf with a next cursor.
+	var favErr struct {
+		Error struct {
+			Code   string `json:"code"`
+			Action string `json:"action"`
+		} `json:"error"`
+	}
+	if st := call(t, c, "GET", "/api/v1/modes/dongpian/feed?channel=mine", nil, &favErr); st != http.StatusUnauthorized || favErr.Error.Code != "need_login" || favErr.Error.Action != ActionLogin {
+		t.Fatalf("signed-out favorites feed: st=%d body=%+v", st, favErr)
+	}
+	fake.mu.Lock()
+	fake.cookie = "ai_movie_session=sess_tok_123"
+	fake.mu.Unlock()
+	var favFeed FeedPage
+	if st := call(t, c, "GET", "/api/v1/modes/dongpian/feed?channel=mine", nil, &favFeed); st != http.StatusOK || len(favFeed.Shelves) != 1 || favFeed.Shelves[0].Title != "我的收藏" || len(favFeed.Shelves[0].Items) != 1 || favFeed.Shelves[0].Items[0].ID != "av_fanren_s1" || !favFeed.HasMore || favFeed.NextCursor != "fav2" {
+		t.Fatalf("favorites feed: st=%d page=%+v", st, favFeed)
+	}
+	fake.mu.Lock()
+	fake.cookie = ""
+	fake.mu.Unlock()
 
 	var movieFeed FeedPage
 	if st := call(t, c, "GET", "/api/v1/modes/dongpian/feed?channel=movie&filter="+url.QueryEscape("sort=heat_desc&area=美国&year=2025"), nil, &movieFeed); st != http.StatusOK {

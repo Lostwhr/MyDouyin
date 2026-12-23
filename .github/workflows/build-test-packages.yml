@@ -53,7 +53,7 @@ jobs:
           unformatted=$(gofmt -l $(git diff --name-only --diff-filter=ACM origin/main...HEAD -- '*.go'))
           if [[ -n "$unformatted" ]]; then echo "::error::gofmt needed: $unformatted"; exit 1; fi
       - name: Run short tests on affected packages
-        run: go test -short ./internal/hg/... ./internal/companion/... ./internal/core ./internal/app ./internal/companiond/...
+        run: go test -short ./internal/hg/... ./internal/companion/... ./internal/core ./internal/app ./internal/companiond/... ./internal/plugin
 
   windows:
     name: Windows amd64 test build

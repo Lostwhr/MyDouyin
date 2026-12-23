@@ -58,6 +58,7 @@ class PhoneLibraryUiTest {
                     PhoneTestCore.json("""{"error":{"code":"need_login","message":"请先登录","action":"login"}}""", 401)
                 } else feed()
                 "/api/v1/modes/renren/feed" -> feed(MediaCard(Mode.RENREN, "rr1", "漫长的季节"))
+                "/api/v1/modes/dongpian/feed" -> feed()
                 "/api/v1/modes/fanqie/feed" -> feed(MediaCard(Mode.FANQIE, "fq1", "诡秘之主", author = "爱潜水的乌贼"))
                 "/api/v1/modes/ximalaya/feed" -> feed(MediaCard(Mode.XIMALAYA, "xm1", "三国演义评书", totalEpisodes = 120))
                 "/api/v1/downloads" -> PhoneTestCore.json(
@@ -99,6 +100,27 @@ class PhoneLibraryUiTest {
         compose.onNodeWithText("哔哩哔哩 未登录，登录后显示我的收藏").assertIsDisplayed()
         // What the shelf brought counts as collected, so a long press offers to remove it.
         assertTrue(vm.isCardCollected(MediaCard(Mode.HONGGUO, "hg1")))
+    }
+
+    @Test
+    fun dongpianFavoritesShelfShowsInCollections() {
+        val before = core.route
+        core.route = { req, body ->
+            val url = req.requestUrl!!
+            if (url.encodedPath == "/api/v1/modes/dongpian/feed" && url.queryParameter("channel") == "mine") {
+                PhoneTestCore.json(
+                    CoreJson.encodeToString(
+                        FeedPage(shelves = listOf(Shelf("favorites", "我的收藏（1）", items = listOf(MediaCard(Mode.DONGPIAN, "dp1", "懂片帝收藏剧"))))),
+                    ),
+                )
+            } else {
+                before(req, body)
+            }
+        }
+        openLibrary()
+        compose.onNodeWithText("收藏追剧").performClick()
+        core.await { compose.onAllNodes(hasText("懂片帝收藏剧")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("懂片帝收藏剧").assertIsDisplayed()
     }
 
     /** #1366: a `mine` page also lists what was watched; only what was collected belongs under 收藏追剧 and 书架订阅. */

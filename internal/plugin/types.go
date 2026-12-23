@@ -63,6 +63,10 @@ const (
 	// CapPlayProgress declares the plugin receives playback lifecycle and
 	// position updates (reportPlayProgress hook).
 	CapPlayProgress = "play_progress"
+	// CapFavorites declares the plugin lists the signed-in account's favorites
+	// (favoritesFeed hook), shown as its 「我的收藏」 channel in the library's
+	// 收藏追剧 tab.
+	CapFavorites = "favorites"
 )
 
 // RuntimeConfig configures network and persistence paths for one plugin instance.
@@ -910,6 +914,7 @@ type Instance interface {
 	Reconfigure(cfg RuntimeConfig) error
 	Channels(ctx context.Context) ([]ChannelSpec, error)
 	HomeFeed(ctx context.Context, cursor string) (HomeFeed, error)
+	FavoritesFeed(ctx context.Context, cursor string) (HomeFeed, error)
 	BrowseCatalog(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	Suggest(ctx context.Context, prefix string) ([]Suggestion, error)
 	ShortDramaFeed(ctx context.Context, sort, cursor string, limit int) (ShortDramaFeed, error)

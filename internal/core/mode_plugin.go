@@ -377,6 +377,8 @@ func (p *pluginMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	}
 
 	switch {
+	case chosen.Kind == "favorites" || (chosen.ID == "mine" && p.manifest().HasCapability(plugin.CapFavorites)):
+		return p.favoritesFeed(ctx, q)
 	case chosen.ID == "calendar" || chosen.Kind == "calendar":
 		return p.calendarFeed(ctx, q)
 	case (chosen.Kind == "short_feed" || chosen.ID == "short") && p.isSocialFeedLayout():
@@ -444,6 +446,30 @@ func (p *pluginMode) homeFeed(ctx context.Context, cursor string) (FeedPage, err
 	if err != nil {
 		return FeedPage{}, err
 	}
+	return p.shelvesPage(hf), nil
+}
+
+// favoritesFeed serves a plugin's 「我的收藏」 channel (kind "favorites"): the
+// signed-in account's favorites as shelves, so the library's 收藏追剧 tab lists
+// the plugin next to 红果、B 站 and 人人视频. A signed-out account answers
+// ErrNeedLogin so the app shows its sign-in hint instead of a generic failure.
+func (p *pluginMode) favoritesFeed(ctx context.Context, q FeedQuery) (FeedPage, error) {
+	hf, err := p.inst.FavoritesFeed(ctx, q.Cursor)
+	if err != nil {
+		if errors.Is(err, plugin.ErrUnsupported) {
+			return FeedPage{}, ErrUnsupported(p.label() + "不支持我的收藏")
+		}
+		msg := err.Error()
+		if strings.Contains(msg, "请先登录") || strings.Contains(msg, "need_login") {
+			return FeedPage{}, ErrNeedLogin("登录" + p.label() + "后查看我的收藏")
+		}
+		return FeedPage{}, ErrUpstream(err)
+	}
+	return p.shelvesPage(hf), nil
+}
+
+// shelvesPage adapts a plugin HomeFeed into the mode's shelves.
+func (p *pluginMode) shelvesPage(hf plugin.HomeFeed) FeedPage {
 	var out FeedPage
 	for _, sec := range hf.Sections {
 		// TV opens works only; a list card (a reader plugin's category) has no page there.
@@ -463,7 +489,7 @@ func (p *pluginMode) homeFeed(ctx context.Context, cursor string) (FeedPage, err
 		out.NextCursor = hf.NextCursor
 		out.HasMore = true
 	}
-	return out, nil
+	return out
 }
 
 func (p *pluginMode) shortFeed(ctx context.Context, q FeedQuery) (FeedPage, error) {

@@ -115,6 +115,7 @@ internal enum class LibraryShelfGroup(val shelves: List<LibraryShelfSpec>) {
             LibraryShelfSpec(Mode.HONGGUO, "track", "红果 · 我的追剧", PhoneCardStyle.DRAMA_POSTER),
             LibraryShelfSpec(Mode.BILI, "mine", "B 站 · 我的收藏", PhoneCardStyle.LANDSCAPE, setOf("fav", "collections")),
             LibraryShelfSpec(Mode.RENREN, "mine", "人人视频 · 追剧", PhoneCardStyle.DRAMA_POSTER, setOf("favorites")),
+            LibraryShelfSpec(Mode.DONGPIAN, "mine", "懂片帝 · 我的收藏", PhoneCardStyle.DRAMA_POSTER),
         ),
     ),
     BOOKSHELF(
@@ -338,7 +339,7 @@ private fun LazyListScope.libraryShelfItems(
         }
         !any && showEmpty -> item(key = "shelf-empty:${group.name}") {
             if (group == LibraryShelfGroup.COLLECTIONS) {
-                LibraryEmpty("暂无收藏追剧", "在红果、B 站、人人视频里追剧或收藏后，会集中显示在这里")
+                LibraryEmpty("暂无收藏追剧", "在红果、B 站、人人视频、懂片帝里追剧或收藏后，会集中显示在这里")
             } else {
                 LibraryEmpty("书架与订阅为空", "在番茄小说加入书架、在喜马拉雅订阅节目后，会显示在这里")
             }

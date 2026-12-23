@@ -49,6 +49,9 @@ func (b *BaseInstance) Channels(context.Context) ([]ChannelSpec, error) {
 func (b *BaseInstance) HomeFeed(context.Context, string) (HomeFeed, error) {
 	return HomeFeed{}, ErrUnsupported
 }
+func (b *BaseInstance) FavoritesFeed(context.Context, string) (HomeFeed, error) {
+	return HomeFeed{}, ErrUnsupported
+}
 func (b *BaseInstance) BrowseCatalog(context.Context, BrowseQuery) (BrowsePage, error) {
 	return BrowsePage{}, ErrUnsupported
 }

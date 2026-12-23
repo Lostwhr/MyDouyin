@@ -1128,6 +1128,20 @@ func (s *scriptInstance) HomeFeed(ctx context.Context, cursor string) (HomeFeed,
 	return cloneHomeFeed(out), nil
 }
 
+// FavoritesFeed runs the plugin's favoritesFeed hook: the signed-in account's
+// favorites as shelves, paginated by cursor. Plugins without the hook answer
+// ErrUnsupported.
+func (s *scriptInstance) FavoritesFeed(ctx context.Context, cursor string) (HomeFeed, error) {
+	var out HomeFeed
+	err := s.callHook(ctx, s.compiled.hooks.favoritesFeed, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(cursor)}, nil
+	}, &out)
+	if err != nil {
+		return HomeFeed{}, err
+	}
+	return cloneHomeFeed(out), nil
+}
+
 func (s *scriptInstance) BrowseCatalog(ctx context.Context, q BrowseQuery) (BrowsePage, error) {
 	var out BrowsePage
 	err := s.callHook(ctx, s.compiled.hooks.browseCatalog, func(rt *moejs.Runtime) ([]moejs.Value, error) {

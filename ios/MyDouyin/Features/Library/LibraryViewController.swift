@@ -622,7 +622,7 @@ final class LibraryViewController: UIViewController {
             emptyStateView.configure(
                 symbol: "bookmark",
                 title: "暂无收藏追剧",
-                subtitle: "在红果、B 站、人人视频里追剧或收藏后，会集中显示在这里"
+                subtitle: "在红果、B 站、人人视频、懂片帝里追剧或收藏后，会集中显示在这里"
             )
         case .bookshelf:
             emptyStateView.configure(

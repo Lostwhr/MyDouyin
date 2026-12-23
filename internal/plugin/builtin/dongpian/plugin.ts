@@ -650,6 +650,56 @@ function normFilterValue(v: string): string {
   return s === "all" ? "" : s;
 }
 
+// favoritesFeed lists the signed-in account's 收藏 (GET /v1/users/me/favorites)
+// as one 「我的收藏」 shelf, so MyDouyin's 收藏追剧 tab can show it next to
+// 红果、B 站 and 人人视频. A session that is missing or expired asks for sign-in.
+export async function favoritesFeed(cursor: string): Promise<HomeFeed> {
+  const params = new URLSearchParams();
+  params.set("limit", String(DEFAULT_PAGE_LIMIT));
+  const cur = trimStr(cursor);
+  if (cur) {
+    params.set("cursor", cur);
+  }
+
+  let raw: any;
+  try {
+    raw = await doSignedJSON<any>("GET", "/v1/users/me/favorites?" + params.toString());
+  } catch (e) {
+    const msg = String((e as any)?.message ?? e);
+    if (msg.includes("HTTP 401") || msg.includes("HTTP 403")) {
+      throw new Error("dongpian: 请先登录懂片帝后查看我的收藏");
+    }
+    throw e;
+  }
+
+  const items: any[] = Array.isArray(raw?.items) ? raw.items : [];
+  const cards: CatalogCard[] = [];
+  for (const it of items) {
+    if (!it || typeof it !== "object") continue;
+    const base = it.card && typeof it.card === "object" ? it.card : it;
+    const card = wireToCatalogCard({
+      ...base,
+      variant_id: firstNonEmpty(base?.variant_id, it?.variant_id, it?.id),
+      title: firstNonEmpty(base?.title, it?.title),
+      poster_url: firstNonEmpty(base?.poster_url, it?.poster_url),
+      content_kind: firstNonEmpty(base?.content_kind, it?.content_kind),
+      year: typeof base?.year === "number" ? base.year : it?.year,
+    });
+    if (card.id || card.title) {
+      cards.push(card);
+    }
+  }
+
+  const next = firstNonEmpty(raw?.next_cursor, raw?.meta?.next_cursor);
+  const total = parseFlexibleInt(raw?.meta?.total_count);
+  const title = total > 0 ? `我的收藏（${total}）` : "我的收藏";
+  return {
+    sections: [{ id: "favorites", type: "favorites", title, cards }],
+    next_cursor: next,
+    has_more: next !== "",
+  };
+}
+
 export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
   const page = q?.page && q.page > 0 ? Math.trunc(q.page) : 1;
   const limit = q?.limit && q.limit > 0 ? Math.trunc(q.limit) : DEFAULT_PAGE_LIMIT;
