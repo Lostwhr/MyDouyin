@@ -180,6 +180,14 @@ func (h *hongguoMode) syncCloudHistory(ctx context.Context, force bool) error {
 	return nil
 }
 
+// cloudFavoriteCancelled reports whether seriesID was unfollowed here after
+// the account favorite was collected. A failed account write must not let the
+// old cloud favorite bring a cancelled series back.
+func (h *hongguoMode) cloudFavoriteCancelled(seriesID string, collectedAt time.Time) bool {
+	at, off := h.hist.FavoriteOffAt(seriesID)
+	return off && !collectedAt.After(at)
+}
+
 func (h *hongguoMode) syncCloudFavorites(ctx context.Context) error {
 	if !h.signedIn() {
 		return nil
@@ -190,6 +198,9 @@ func (h *hongguoMode) syncCloudFavorites(ctx context.Context) error {
 	}
 	favSet := make(map[string]hg.Series, len(cloud))
 	for _, f := range cloud {
+		if f.Series.ID == "" || h.cloudFavoriteCancelled(f.Series.ID, f.CollectedAt) {
+			continue
+		}
 		favSet[f.Series.ID] = f.Series
 	}
 	h.mu.Lock()
@@ -552,7 +563,7 @@ func (h *hongguoMode) trackFavoritesWithFold(ctx context.Context, signedIn bool,
 		} else {
 			favSet := make(map[string]hg.Series, len(cloud))
 			for _, f := range cloud {
-				if f.Series.ID == "" {
+				if f.Series.ID == "" || h.cloudFavoriteCancelled(f.Series.ID, f.CollectedAt) {
 					continue
 				}
 				favSet[f.Series.ID] = f.Series
@@ -561,7 +572,7 @@ func (h *hongguoMode) trackFavoritesWithFold(ctx context.Context, signedIn bool,
 			h.cloudFavs = favSet
 			h.mu.Unlock()
 			for i, f := range cloud {
-				if f.Series.ID == "" {
+				if f.Series.ID == "" || h.cloudFavoriteCancelled(f.Series.ID, f.CollectedAt) {
 					continue
 				}
 				rec := records[f.Series.ID]
@@ -1867,7 +1878,16 @@ func (h *hongguoMode) Interact(ctx context.Context, in Interaction) (PlayActions
 		}
 		changed = true
 	}
-	_ = h.hist.SetUnfollowed(s.ID, !in.On)
+	if in.On {
+		_ = h.hist.SetUnfollowed(s.ID, false)
+	} else {
+		// Also covers a cloud-only favorite with no local entry: record the
+		// cancel tombstone so an old cloud/companion copy cannot bring it back.
+		if err := h.hist.CancelFavorite(s.ID); err != nil {
+			return PlayActions{}, err
+		}
+		changed = true
+	}
 	if changed {
 		// The library's 收藏追剧 shelf and the companion both want the new list:
 		// tell the phones to re-read shelves and push it to the paired server.

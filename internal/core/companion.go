@@ -170,14 +170,14 @@ func (s *companionState) historyChanged() {
 // bookmarks, and union 追剧 with progress only moving forward, so repeating a
 // sync changes nothing.
 func (s *companionState) syncHistory(ctx context.Context) (int, error) {
-	res, err := s.client.SyncHistoryAndHongguo(ctx, s.c.env.hub.Recent(0), s.c.env.hub.Bookmarks(), s.c.companionHongguoFile())
+	res, err := s.client.SyncHistoryAll(ctx, s.c.env.hub.Recent(0), s.c.env.hub.Bookmarks(), s.c.env.hub.BookmarkRemovals(), s.c.companionHongguoFile())
 	if err != nil {
 		return 0, err
 	}
 	merged := res.Items
 	items := slices.DeleteFunc(merged, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.c.env.hub.RecordBatch(items)
-	if s.c.env.hub.MergeBookmarks(res.Bookmarks) {
+	if s.c.env.hub.MergeBookmarksWithRemoved(res.Bookmarks, res.BookmarkRemoved) {
 		s.c.env.events.Emit(EvHistoryUpdated, map[string]any{"bookmarks": true})
 	}
 	if s.c.applyCompanionHongguo(res.Hongguo) {

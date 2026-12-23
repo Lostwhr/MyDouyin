@@ -43,7 +43,11 @@ func isolateUserConfig(t interface {
 
 func startCore(t *testing.T, cfg Config) *Core {
 	t.Helper()
-	isolateUserConfig(t)
+	if runtime.GOOS == "windows" {
+		// os.UserConfigDir reads APPDATA on Windows; give every core its own
+		// profile so two devices in one test never share session files.
+		t.Setenv("APPDATA", t.TempDir())
+	}
 	c, err := Start(t.TempDir(), t.TempDir(), cfg)
 	if err != nil {
 		t.Fatal(err)

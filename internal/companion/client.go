@@ -505,7 +505,13 @@ func (c *Client) SyncHistoryAndBookmarks(ctx context.Context, items, bookmarks [
 // (hongguo-history.json): its entries go up, the merged ones come back.
 // An empty hongguo only pulls the companion's list.
 func (c *Client) SyncHistoryAndHongguo(ctx context.Context, items, bookmarks []hub.Item, hongguo []byte) (HistorySync, error) {
-	in := HistorySync{Items: items, Bookmarks: bookmarks}
+	return c.SyncHistoryAll(ctx, items, bookmarks, nil, hongguo)
+}
+
+// SyncHistoryAll exchanges watch progress, bookmarks, bookmark cancellation
+// tombstones and the 红果追剧 history file with the companion in one request.
+func (c *Client) SyncHistoryAll(ctx context.Context, items, bookmarks []hub.Item, bookmarkRemoved map[string]time.Time, hongguo []byte) (HistorySync, error) {
+	in := HistorySync{Items: items, Bookmarks: bookmarks, BookmarkRemoved: bookmarkRemoved}
 	if len(hongguo) > 0 {
 		in.Hongguo = json.RawMessage(hongguo)
 	}

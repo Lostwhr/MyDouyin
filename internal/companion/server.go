@@ -479,8 +479,8 @@ func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error
 	}
 	items := slices.DeleteFunc(in.Items, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.h.History.RecordBatch(items)
-	changed := s.h.History.MergeBookmarks(in.Bookmarks)
-	out := HistorySync{Items: s.h.History.Recent(0), Bookmarks: s.h.History.Bookmarks()}
+	changed := s.h.History.MergeBookmarksWithRemoved(in.Bookmarks, in.BookmarkRemoved)
+	out := HistorySync{Items: s.h.History.Recent(0), Bookmarks: s.h.History.Bookmarks(), BookmarkRemoved: s.h.History.BookmarkRemovals()}
 	if s.h.Hongguo != nil {
 		if merged, hgChanged, err := s.h.Hongguo(in.Hongguo); err == nil {
 			out.Hongguo = merged

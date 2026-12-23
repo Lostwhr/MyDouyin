@@ -23,6 +23,7 @@ func (l *Log) ToggleBookmark(it Item) (saved bool) {
 	key := it.Key()
 	if _, exists := l.bookmarks[key]; exists {
 		delete(l.bookmarks, key)
+		l.recordBookmarkRemovedLocked(key)
 		l.scheduleLocked()
 		return false
 	}
@@ -30,6 +31,7 @@ func (l *Log) ToggleBookmark(it Item) (saved bool) {
 		it = enrichBookmark(it, hist)
 	}
 	it.SavedAt = l.now().UTC()
+	delete(l.bookmarkRemoved, key)
 	l.bookmarks[key] = it
 	l.scheduleLocked()
 	return true
@@ -57,6 +59,7 @@ func (l *Log) SaveBookmark(it Item) {
 	if it.SavedAt.IsZero() {
 		it.SavedAt = l.now().UTC()
 	}
+	delete(l.bookmarkRemoved, key)
 	l.bookmarks[key] = it
 	l.scheduleLocked()
 }
@@ -69,18 +72,49 @@ func (l *Log) SaveBookmark(it Item) {
 // It reports whether the store actually changed, so callers can refresh UIs
 // only when a sync brought new or updated bookmarks.
 func (l *Log) MergeBookmarks(items []Item) bool {
-	if l == nil || len(items) == 0 {
+	return l.MergeBookmarksWithRemoved(items, nil)
+}
+
+// MergeBookmarksWithRemoved merges incoming bookmarks and unfollow tombstones
+// (keyed by Item.Key, valued by removal time). A removal wins over a copy saved
+// before it, and a bookmark saved after it brings the item back, so 取消收藏
+// reaches every device instead of being undone by the next union sync.
+func (l *Log) MergeBookmarksWithRemoved(items []Item, removed map[string]time.Time) bool {
+	if l == nil || (len(items) == 0 && len(removed) == 0) {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.bookmarkRemoved == nil {
+		l.bookmarkRemoved = map[string]time.Time{}
+	}
 	changed := false
+	for key, at := range removed {
+		if key == "" || at.IsZero() {
+			continue
+		}
+		if prev, ok := l.bookmarks[key]; ok {
+			if bookmarkTime(prev).After(at) {
+				continue // saved here after the removal
+			}
+			delete(l.bookmarks, key)
+			changed = true
+		}
+		if cur, ok := l.bookmarkRemoved[key]; !ok || at.After(cur) {
+			l.bookmarkRemoved[key] = at
+			changed = true
+		}
+	}
 	for _, it := range items {
 		it.ID = strings.TrimSpace(it.ID)
 		if it.ID == "" {
 			continue
 		}
 		key := it.Key()
+		itTime := bookmarkTime(it)
+		if at, off := l.bookmarkRemoved[key]; off && !itTime.After(at) {
+			continue // unfollowed later
+		}
 		if prev, ok := l.bookmarks[key]; ok {
 			it = enrichBookmark(it, prev)
 			if !prev.SavedAt.IsZero() && (it.SavedAt.IsZero() || prev.SavedAt.After(it.SavedAt)) {
@@ -93,6 +127,10 @@ func (l *Log) MergeBookmarks(items []Item) bool {
 			if it.SavedAt.IsZero() {
 				it.SavedAt = l.now().UTC()
 			}
+		}
+		if _, off := l.bookmarkRemoved[key]; off {
+			delete(l.bookmarkRemoved, key)
+			changed = true
 		}
 		if prev, ok := l.bookmarks[key]; !ok || prev != it {
 			l.bookmarks[key] = it
@@ -121,8 +159,36 @@ func (l *Log) RemoveBookmark(src Source, id string) bool {
 		return false
 	}
 	delete(l.bookmarks, key)
+	l.recordBookmarkRemovedLocked(key)
 	l.scheduleLocked()
 	return true
+}
+
+// recordBookmarkRemovedLocked timestamps a removal so it can travel through
+// companion sync; the caller holds l.mu.
+func (l *Log) recordBookmarkRemovedLocked(key string) {
+	if l.bookmarkRemoved == nil {
+		l.bookmarkRemoved = map[string]time.Time{}
+	}
+	l.bookmarkRemoved[key] = l.now().UTC()
+}
+
+// BookmarkRemovals returns the receipt of local unfollows, keyed by Item.Key,
+// to hand the companion: deletions spread instead of being re-added by union.
+func (l *Log) BookmarkRemovals() map[string]time.Time {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.bookmarkRemoved) == 0 {
+		return nil
+	}
+	out := make(map[string]time.Time, len(l.bookmarkRemoved))
+	for k, t := range l.bookmarkRemoved {
+		out[k] = t
+	}
+	return out
 }
 
 // IsBookmarked reports whether (src, id) is currently in the local bookmark list.

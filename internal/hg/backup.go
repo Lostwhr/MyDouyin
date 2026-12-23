@@ -74,9 +74,10 @@ func (s *HistoryStore) ExportHistoryFile() ([]byte, error) {
 	for _, e := range s.entries {
 		entries = append(entries, cloneWatchEntry(e))
 	}
+	favoriteOff := maps.Clone(s.favoriteOff)
 	s.mu.RUnlock()
 	sortEntriesNewestFirst(entries)
-	return json.Marshal(historyFile{Entries: entries})
+	return json.Marshal(historyFile{Entries: entries, FavoriteOff: favoriteOff})
 }
 
 // ImportHistoryFile merges a raw on-disk hongguo-history.json exported by the
@@ -90,7 +91,7 @@ func (s *HistoryStore) ImportHistoryFile(data []byte) (BackupResult, error) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		return BackupResult{}, fmt.Errorf("%w：%v", ErrBadBackup, err)
 	}
-	return s.importEntries(file.Entries)
+	return s.importEntries(file.Entries, file.FavoriteOff)
 }
 
 // ImportBackup merges a backup into the store. 追剧 adds up and progress only
@@ -102,12 +103,50 @@ func (s *HistoryStore) ImportBackup(data []byte) (BackupResult, error) {
 	if err != nil {
 		return BackupResult{}, err
 	}
-	return s.importEntries(entries)
+	return s.importEntries(entries, nil)
 }
 
-func (s *HistoryStore) importEntries(entries []WatchEntry) (BackupResult, error) {
+func (s *HistoryStore) importEntries(entries []WatchEntry, favoriteOff map[string]time.Time) (BackupResult, error) {
 	var res BackupResult
+	changed := false
 	s.mu.Lock()
+	if len(favoriteOff) > 0 {
+		if s.favoriteOff == nil {
+			s.favoriteOff = map[string]time.Time{}
+		}
+		for id, at := range favoriteOff {
+			if id == "" || at.IsZero() {
+				continue
+			}
+			// A follow recorded here after the unfollow keeps the series followed.
+			if e, ok := s.entries[id]; ok && e.Favorited && e.FavoritedAt.After(at) {
+				continue
+			}
+			recorded := false
+			if cur, ok := s.favoriteOff[id]; !ok || at.After(cur) {
+				s.favoriteOff[id] = at
+				changed = true
+				recorded = true
+			}
+			if e, ok := s.entries[id]; ok && e.Favorited {
+				e.Favorited = false
+				e.FavoritedAt = time.Time{}
+				if !hasWatchHistory(e) {
+					delete(s.entries, id)
+				} else {
+					s.entries[id] = e
+				}
+				res.Updated++
+				changed = true
+				recorded = false
+			}
+			if recorded {
+				// New unfollow information is a sync change: the server must
+				// announce it so the other devices pull and drop the series.
+				res.Updated++
+			}
+		}
+	}
 	for _, in := range entries {
 		id := in.SeriesID
 		if id == "" {
@@ -123,30 +162,55 @@ func (s *HistoryStore) importEntries(entries []WatchEntry) (BackupResult, error)
 				continue
 			}
 		}
+		// An older favorite from another device must not resurrect a series
+		// the user unfollowed here (or on the server) later.
+		if in.Favorited {
+			if at, off := s.favoriteOff[id]; off && !in.FavoritedAt.After(at) {
+				in.Favorited = false
+				in.FavoritedAt = time.Time{}
+			}
+		}
 		local, ok := s.entries[id]
 		if !ok {
+			if !in.Favorited && !hasWatchHistory(in) {
+				res.Skipped++
+				continue
+			}
 			s.entries[id] = in
+			if in.Favorited {
+				if _, off := s.favoriteOff[id]; off {
+					delete(s.favoriteOff, id)
+				}
+			}
 			if hasWatchHistory(in) {
 				delete(s.hidden, id)
 			}
 			res.Added++
+			changed = true
 			continue
 		}
 		before := cloneWatchEntry(local)
 		merged := mergeBackupEntry(before, in)
+		if merged.Favorited {
+			if at, off := s.favoriteOff[id]; off && merged.FavoritedAt.After(at) {
+				delete(s.favoriteOff, id)
+				changed = true
+			}
+		}
 		if reflect.DeepEqual(merged, before) {
 			res.Skipped++
 			continue
 		}
 		s.entries[id] = merged
 		res.Updated++
+		changed = true
 	}
-	if res.Added+res.Updated > 0 {
+	if changed {
 		s.pruneLocked()
 		s.dirty = true
 	}
 	s.mu.Unlock()
-	if res.Added+res.Updated == 0 {
+	if !changed {
 		return res, nil
 	}
 	return res, s.flushOnce()
@@ -159,6 +223,8 @@ func mergeBackupEntry(local, in WatchEntry) WatchEntry {
 	imp := cloneWatchEntry(in)
 	if in.Favorited && !out.Favorited {
 		out.Favorited, out.FavoritedAt = true, in.FavoritedAt
+	} else if in.Favorited && out.Favorited && in.FavoritedAt.After(out.FavoritedAt) {
+		out.FavoritedAt = in.FavoritedAt
 	}
 	if out.AlbumID == "" {
 		out.AlbumID = in.AlbumID

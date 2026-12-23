@@ -272,6 +272,12 @@ type historyFile struct {
 	Hidden  map[string]time.Time `json:"hidden,omitempty"`
 
 	Unfollowed map[string]time.Time `json:"unfollowed,omitempty"`
+
+	// FavoriteOff is when each series was last unfollowed (取消追剧). Unlike
+	// Unfollowed it is a sync tombstone: watching the series again must not
+	// clear it, only following it again does. It travels in the companion's
+	// hongguo-history payload so an unfollow reaches the other devices.
+	FavoriteOff map[string]time.Time `json:"favoriteOff,omitempty"`
 }
 
 type HistoryStore struct {
@@ -289,7 +295,8 @@ type HistoryStore struct {
 	saveDone chan struct{}
 	writeFn  func(path string, data []byte) error
 
-	unfollowed map[string]time.Time
+	unfollowed  map[string]time.Time
+	favoriteOff map[string]time.Time
 }
 
 func NewHistoryStore(path string) (*HistoryStore, error) {
@@ -300,7 +307,8 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 		now:     time.Now,
 		writeFn: atomicWriteFile,
 
-		unfollowed: map[string]time.Time{},
+		unfollowed:  map[string]time.Time{},
+		favoriteOff: map[string]time.Time{},
 	}
 	if path == "" {
 		return s, nil
@@ -330,6 +338,11 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 	}
 	for id, at := range payload.Unfollowed {
 		s.unfollowed[id] = at
+	}
+	for id, at := range payload.FavoriteOff {
+		if id != "" && !at.IsZero() {
+			s.favoriteOff[id] = at
+		}
 	}
 	return s, nil
 }
@@ -483,9 +496,12 @@ func (s *HistoryStore) ToggleFavorite(series Series) (bool, error) {
 			entry.UpdatedAt = entry.FavoritedAt
 		}
 		delete(s.unfollowed, series.ID)
+		delete(s.favoriteOff, series.ID)
 	} else {
+		now := s.now()
 		entry.FavoritedAt = time.Time{}
-		s.unfollowed[series.ID] = s.now()
+		s.unfollowed[series.ID] = now
+		s.favoriteOff[series.ID] = now
 	}
 
 	if !entry.Favorited && !hasWatchHistory(entry) {
@@ -573,6 +589,16 @@ func (s *HistoryStore) UnfollowedAt(seriesID string) (time.Time, bool) {
 	return at, ok
 }
 
+// FavoriteOffAt is when seriesID was last unfollowed, if that unfollow is not
+// superseded by a later follow on this device. It keeps a stale cloud or
+// companion favorite from resurrecting a series the user cancelled.
+func (s *HistoryStore) FavoriteOffAt(seriesID string) (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	at, ok := s.favoriteOff[seriesID]
+	return at, ok
+}
+
 // SetUnfollowed records or clears an explicit unfollow for seriesID (#1267).
 func (s *HistoryStore) SetUnfollowed(seriesID string, on bool) error {
 	if seriesID == "" {
@@ -586,6 +612,35 @@ func (s *HistoryStore) SetUnfollowed(seriesID string, on bool) error {
 		return nil
 	} else {
 		delete(s.unfollowed, seriesID)
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	return s.flushOnce()
+}
+
+// CancelFavorite records an explicit 取消追剧 now, even when the series was
+// only known as an account (cloud) favorite with no local entry yet. The
+// favoriteOff tombstone keeps the old cloud or companion copy from bringing it
+// back and travels to the other devices; following it again clears it.
+func (s *HistoryStore) CancelFavorite(seriesID string) error {
+	if seriesID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	if s.favoriteOff == nil {
+		s.favoriteOff = map[string]time.Time{}
+	}
+	now := s.now()
+	s.unfollowed[seriesID] = now
+	s.favoriteOff[seriesID] = now
+	if e, ok := s.entries[seriesID]; ok && e.Favorited {
+		e.Favorited = false
+		e.FavoritedAt = time.Time{}
+		if !hasWatchHistory(e) {
+			delete(s.entries, seriesID)
+		} else {
+			s.entries[seriesID] = e
+		}
 	}
 	s.dirty = true
 	s.mu.Unlock()
@@ -689,12 +744,13 @@ func (s *HistoryStore) flushOnce() error {
 	}
 	hidden := maps.Clone(s.hidden)
 	unfollowed := maps.Clone(s.unfollowed)
+	favoriteOff := maps.Clone(s.favoriteOff)
 	s.dirty = false
 	writeFn := s.writeFn
 	s.mu.Unlock()
 
 	sortEntriesNewestFirst(entries)
-	data, err := json.Marshal(historyFile{Entries: entries, Hidden: hidden, Unfollowed: unfollowed})
+	data, err := json.Marshal(historyFile{Entries: entries, Hidden: hidden, Unfollowed: unfollowed, FavoriteOff: favoriteOff})
 	if err != nil {
 		return err
 	}

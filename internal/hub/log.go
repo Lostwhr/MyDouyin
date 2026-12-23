@@ -35,13 +35,16 @@ type Query struct {
 // file for both. Writes coalesce on a timer so the UI thread never waits on
 // the disk; Flush on the way out.
 type Log struct {
-	path     string
-	baseDir  string
-	mu       sync.Mutex
-	saveMu   sync.Mutex
+	path      string
+	baseDir   string
+	mu        sync.Mutex
+	saveMu    sync.Mutex
 	watched   map[string]Item
 	bookmarks map[string]Item
-	searches  []Query
+	// bookmarkRemoved is when each (src:id) bookmark was last removed, so a
+	// stale copy from another device or the companion cannot bring it back.
+	bookmarkRemoved map[string]time.Time
+	searches        []Query
 	// cleared is when each source's history was last cleared: what its
 	// site still lists from before then stays hidden.
 	cleared map[Source]time.Time
@@ -70,26 +73,28 @@ type forgottenPos struct {
 }
 
 type logFile struct {
-	Version   int                  `json:"version"`
-	Watched   []Item               `json:"watched"`
-	Bookmarks []Item               `json:"bookmarks,omitempty"`
-	Searches  []Query              `json:"searches,omitempty"`
-	Cleared   map[Source]time.Time `json:"cleared,omitempty"`
-	Hidden    map[string]time.Time `json:"hidden,omitempty"`
+	Version         int                  `json:"version"`
+	Watched         []Item               `json:"watched"`
+	Bookmarks       []Item               `json:"bookmarks,omitempty"`
+	BookmarkRemoved map[string]time.Time `json:"bookmarkRemoved,omitempty"`
+	Searches        []Query              `json:"searches,omitempty"`
+	Cleared         map[Source]time.Time `json:"cleared,omitempty"`
+	Hidden          map[string]time.Time `json:"hidden,omitempty"`
 }
 
 // OpenLog reads path, or starts an empty log when it is missing. An empty
 // path keeps the log in memory only, as tests and a settings-less run do.
 func OpenLog(path string) (*Log, error) {
 	l := &Log{
-		path:        path,
-		watched:     map[string]Item{},
-		bookmarks:   map[string]Item{},
-		cleared:     map[Source]time.Time{},
-		hidden:      map[string]time.Time{},
-		forgottenAt: map[string]forgottenPos{},
-		now:         time.Now,
-		writeFn:     writeAtomic,
+		path:            path,
+		watched:         map[string]Item{},
+		bookmarks:       map[string]Item{},
+		bookmarkRemoved: map[string]time.Time{},
+		cleared:         map[Source]time.Time{},
+		hidden:          map[string]time.Time{},
+		forgottenAt:     map[string]forgottenPos{},
+		now:             time.Now,
+		writeFn:         writeAtomic,
 	}
 	if path == "" {
 		return l, nil
@@ -123,6 +128,11 @@ func OpenLog(path string) (*Log, error) {
 			continue
 		}
 		l.bookmarks[it.Key()] = it
+	}
+	for k, at := range f.BookmarkRemoved {
+		if k != "" && !at.IsZero() {
+			l.bookmarkRemoved[k] = at
+		}
 	}
 	l.searches = f.Searches
 	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
@@ -573,6 +583,10 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		bookmarks = append(bookmarks, it)
 	}
 	sortBookmarksNewest(bookmarks)
+	bookmarkRemoved := make(map[string]time.Time, len(l.bookmarkRemoved))
+	for k, t := range l.bookmarkRemoved {
+		bookmarkRemoved[k] = t
+	}
 	searches := append([]Query(nil), l.searches...)
 	cleared := make(map[Source]time.Time, len(l.cleared))
 	for src, t := range l.cleared {
@@ -592,7 +606,7 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		}
 	}
 
-	data, err := json.Marshal(logFile{Version: 1, Watched: items, Bookmarks: bookmarks, Searches: searches, Cleared: cleared, Hidden: hidden})
+	data, err := json.Marshal(logFile{Version: 1, Watched: items, Bookmarks: bookmarks, BookmarkRemoved: bookmarkRemoved, Searches: searches, Cleared: cleared, Hidden: hidden})
 	if err != nil {
 		return err
 	}
