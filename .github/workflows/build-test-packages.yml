@@ -2,6 +2,13 @@ name: Build test packages (Windows / Android / iOS)
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Build target
+        required: true
+        default: all
+        type: choice
+        options: [all, windows, android, ios]
   push:
     branches:
       - feature/hongguo-favorites-sync
@@ -25,7 +32,7 @@ concurrency:
 jobs:
   test:
     name: Go test & gofmt
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == '<TARGET>'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -50,7 +57,7 @@ jobs:
 
   windows:
     name: Windows amd64 test build
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == '<TARGET>'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -63,7 +70,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          go tool mygo build -platform windows/amd64 -skip-installer -o dist
+          go tool mygo build -platform windows/amd64 -o dist
           find dist -maxdepth 3 -type f | head -40
       - uses: actions/upload-artifact@v4
         with:
@@ -74,7 +81,7 @@ jobs:
 
   android:
     name: Android TV/phone debug APK
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == '<TARGET>'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
