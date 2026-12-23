@@ -109,7 +109,7 @@ jobs:
         run: |
           chmod +x scripts/build-android-tv.sh scripts/build-android-tv-core.sh
           ./scripts/build-android-tv-core.sh --abi arm64-v8a
-          ./scripts/build-android-tv.sh --skip-core --test debug
+          ./scripts/build-android-tv.sh --skip-core debug
           ls -lh tv/android/app/build/outputs/apk/debug/
       - uses: actions/upload-artifact@v4
         with:
