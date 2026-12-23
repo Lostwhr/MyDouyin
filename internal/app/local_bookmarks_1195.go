@@ -26,6 +26,7 @@ func (a *app) toggleLocalBookmark(it hub.Item) bool {
 	}
 	saved := a.hub.ToggleBookmark(it)
 	a.hubRev++
+	a.companionClientHistoryChanged()
 	a.toast = onOff(saved, "已加入本地收藏", "已取消本地收藏")
 	return saved
 }
@@ -36,6 +37,7 @@ func (a *app) removeLocalBookmark(it hub.Item) {
 	}
 	if a.hub.RemoveBookmark(it.Source, it.ID) {
 		a.hubRev++
+		a.companionClientHistoryChanged()
 		a.toast = "已取消本地收藏"
 	}
 }
@@ -57,6 +59,7 @@ func (a *app) toggleDouyinLocalBookmark(s *slot) {
 	}
 	saved := a.hub.ToggleBookmark(it)
 	a.hubRev++
+	a.companionClientHistoryChanged()
 	s.v.Saved = saved
 	a.toast = onOff(saved, "未登录账号，已保存到「本地收藏」", "已从「本地收藏」移除")
 }

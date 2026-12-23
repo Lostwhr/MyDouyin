@@ -1119,3 +1119,9 @@ func TestExportCarriesEveryAccountUntilSignedOut(t *testing.T) {
 		t.Fatalf("signed-out accounts still exported: %s", all)
 	}
 }
+
+func TestExportFilesByPartIncludesHongguoHistory(t *testing.T) {
+	if !slices.Contains(exportFilesByPart[companion.PartConfig], companion.HongguoHistoryPath) {
+		t.Fatalf("PartConfig missing %s: %v", companion.HongguoHistoryPath, exportFilesByPart[companion.PartConfig])
+	}
+}

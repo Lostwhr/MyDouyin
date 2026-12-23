@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"douyin/internal/companion"
+	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/tvbox"
 )
@@ -848,6 +849,52 @@ func TestCompanionSyncJoinsAccounts(t *testing.T) {
 	}
 	if got, want := savedAccounts(t, c, ModeYouTube), []string{"alice", "bob", "tv"}; !slices.Equal(got, want) {
 		t.Fatalf("after another companion's sync: %q, want %q", got, want)
+	}
+}
+
+// MyHongguo 追剧 is additive like live-follows.json so switching companions
+// never deletes a series the user followed on the TV or phone.
+func TestImportFilesHongguoHistory(t *testing.T) {
+	if !isAdditiveOrSettingsPath(companion.HongguoHistoryPath) {
+		t.Fatal("hongguo-history.json must be an additive companion path")
+	}
+	root := t.TempDir()
+	c := &Core{env: &env{profileDir: filepath.Join(root, "Douyin"), cacheDir: t.TempDir(), settings: openSettings("")}}
+	localPath := filepath.Join(root, filepath.FromSlash(companion.HongguoHistoryPath))
+	remotePath := filepath.Join(t.TempDir(), "remote.json")
+	local, err := hg.NewHistoryStore(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := hg.NewHistoryStore(remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.ToggleFavorite(hg.Series{ID: "local", Title: "本地剧"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.ToggleFavorite(hg.Series{ID: "remote", Title: "伴侣剧"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []companion.File{{Path: companion.HongguoHistoryPath, Data: raw}}
+	if n, err := c.importFiles(files); err != nil || n != 1 {
+		t.Fatalf("importFiles = %d, %v; want 1", n, err)
+	}
+	reopened, err := hg.NewHistoryStore(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"local", "remote"} {
+		if got, ok := reopened.Get(id); !ok || !got.Favorited {
+			t.Fatalf("%s after companion sync = %+v, %v; want followed", id, got, ok)
+		}
 	}
 }
 

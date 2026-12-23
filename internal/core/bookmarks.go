@@ -52,5 +52,6 @@ func (c *Core) bookmarks(r *http.Request) (any, error) {
 		}
 		return cards, nil
 	}
+	c.comp.historyChanged()
 	return map[string]bool{"ok": true}, log.Flush()
 }

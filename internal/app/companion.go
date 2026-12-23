@@ -223,7 +223,12 @@ func (a *app) companionHandlers() companion.Handlers {
 	return companion.Handlers{
 		Export:        a.companionExport,
 		History:       a.hub,
-		HistorySynced: func() { a.post(a.hgTakeSyncedHistory) },
+		HistorySynced: func() {
+			a.post(func() {
+				a.hubRev++
+				a.hgTakeSyncedHistory()
+			})
+		},
 		YTPrepare:     a.companionYT,
 		WebEval:       a.companionWebEval,
 		EngineURL:     a.companionEngine,
@@ -237,6 +242,7 @@ var companionFiles = map[string][]string{
 	companion.PartConfig: {
 		"Douyin/settings.json",
 		"Douyin/live-follows.json",
+		companion.HongguoHistoryPath,
 		"Douyin/ximalaya-subs.json",
 		"Douyin/dongpian-history.json",
 		"Douyin/fanqie/fanqie-shelf.json",

@@ -490,9 +490,17 @@ func (c *Client) Export(ctx context.Context, parts ...string) (Export, error) {
 
 // SyncHistory sends the TV's timeline and returns the desktop's merged one.
 func (c *Client) SyncHistory(ctx context.Context, items []hub.Item) ([]hub.Item, error) {
-	var out HistorySync
-	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", HistorySync{Items: items}, &out)
+	out, err := c.SyncHistoryAndBookmarks(ctx, items, nil)
 	return out.Items, err
+}
+
+// SyncHistoryAndBookmarks exchanges watch progress and 收藏追剧 / 本地收藏
+// bookmarks with the companion in one request. Both sides union bookmarks, so
+// a client can push its own favorites and pull the companion's at the same time.
+func (c *Client) SyncHistoryAndBookmarks(ctx context.Context, items, bookmarks []hub.Item) (HistorySync, error) {
+	var out HistorySync
+	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", HistorySync{Items: items, Bookmarks: bookmarks}, &out)
+	return out, err
 }
 
 // YTPrepare has the desktop sign a YouTube stream.

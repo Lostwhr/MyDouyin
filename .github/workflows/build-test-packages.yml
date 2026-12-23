@@ -1,0 +1,166 @@
+name: Build test packages (Windows / Android / iOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/hongguo-favorites-sync
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'mygo.json'
+      - 'mobile-version.txt'
+      - 'ios/**'
+      - 'tv/android/**'
+      - 'scripts/**'
+      - '.github/workflows/build-test-packages.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-test-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Go test & gofmt
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install headless UI prerequisites
+        run: |
+          if ! ldconfig -p | grep -q 'libpangocairo-1\.0\.so\.0' || ! fc-list :lang=zh | grep -q .; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libpangocairo-1.0-0 fonts-wqy-microhei
+          fi
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l internal/hg/backup.go internal/hg/backup_test.go internal/companion/protocol.go \
+            internal/core/companion.go internal/core/companion_test.go \
+            internal/app/companion.go internal/app/companion_client.go internal/app/companion_client_test.go \
+            internal/app/hg_backup.go internal/companiond/daemon.go internal/companiond/daemon_test.go)
+          if [[ -n "$unformatted" ]]; then echo "::error::gofmt needed: $unformatted"; exit 1; fi
+      - name: Run short tests on affected packages
+        run: go test -short ./internal/hg/... ./internal/companion/... ./internal/core ./internal/app ./internal/companiond/...
+
+  windows:
+    name: Windows amd64 test build
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Windows desktop
+        shell: bash
+        run: |
+          mkdir -p dist
+          go tool mygo build -platform windows/amd64 -skip-installer -o dist
+          find dist -maxdepth 3 -type f | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyDouyin-windows-amd64-hongguo-sync
+          path: dist/windows-amd64/**
+          if-no-files-found: error
+          retention-days: 90
+
+  android:
+    name: Android TV/phone debug APK
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK platforms, build-tools and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+          [[ -x "$SDKMANAGER" ]] || { echo "sdkmanager not found under $SDK_ROOT"; exit 1; }
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Build arm64-v8a Go core and debug APK
+        run: |
+          chmod +x scripts/build-android-tv.sh scripts/build-android-tv-core.sh
+          ./scripts/build-android-tv-core.sh --abi arm64-v8a
+          ./scripts/build-android-tv.sh --skip-core debug
+          ls -lh tv/android/app/build/outputs/apk/debug/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyDouyin-android-arm64-v8a-hongguo-sync
+          path: tv/android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          if-no-files-found: error
+          retention-days: 90
+
+  ios:
+    name: iOS unsigned IPA (iOS 15.0+)
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          go version
+          sw_vers
+      - name: Build MyDouyinCore.xcframework
+        run: |
+          ./scripts/build-ios-core.sh \
+            --slice device \
+            --slice simulator \
+            --copy-to ios/Frameworks
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project ios/MyDouyin.xcodeproj \
+            -scheme MyDouyin \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+      - name: Package IPA
+        run: |
+          APP="build/ios/Build/Products/Release-iphoneos/MyDouyin.app"
+          test -d "$APP"
+          mkdir -p Payload
+          rm -rf Payload/MyDouyin.app
+          cp -R "$APP" Payload/MyDouyin.app
+          zip -qry MyDouyin-hongguo-sync-unsigned.ipa Payload
+          ls -lh MyDouyin-hongguo-sync-unsigned.ipa
+          plutil -extract MinimumOSVersion raw -o - Payload/MyDouyin.app/Info.plist
+          shasum -a 256 MyDouyin-hongguo-sync-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyDouyin-ios-hongguo-sync-unsigned-IPA
+          path: MyDouyin-hongguo-sync-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 90

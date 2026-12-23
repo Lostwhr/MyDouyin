@@ -41,6 +41,9 @@ const (
 	probeMessage = "MYDOUYIN-COMPANION?"
 	// Version is the protocol's.
 	Version = "1"
+	// HongguoHistoryPath is MyHongguo's 追剧 and watch-progress store. It is
+	// synced additively like live-follows.json and fanqie-shelf.json.
+	HongguoHistoryPath = "Douyin/hongguo-history.json"
 	// signSkew is how far a request's time may be from the server's.
 	signSkew = 5 * time.Minute
 )
@@ -108,10 +111,12 @@ type File struct {
 	Data []byte `json:"data"`
 }
 
-// HistorySync is POST /companion/v1/history/sync both ways: the TV's items
-// in, the merged timeline out.
+// HistorySync is POST /companion/v1/history/sync both ways: the client's
+// timeline and local bookmarks (收藏追剧 / 本地收藏) in, the merged ones out.
+// Bookmarks is omitempty so older peers stay compatible.
 type HistorySync struct {
-	Items []hub.Item `json:"items"`
+	Items     []hub.Item `json:"items"`
+	Bookmarks []hub.Item `json:"bookmarks,omitempty"`
 }
 
 type YTBgChallenge struct {

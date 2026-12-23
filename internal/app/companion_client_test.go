@@ -14,6 +14,7 @@ import (
 	"douyin/internal/companion"
 	"douyin/internal/fq"
 	"douyin/internal/fq/tts"
+	"douyin/internal/hg"
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
 	"douyin/internal/tiktok"
@@ -526,5 +527,50 @@ func TestCompanionSettingsUIModeSelectorAndClientRows(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Connect external companion") || !tt.HasText("Companion address") {
 		t.Fatalf("English companion client UI missing translated labels: %q", tt.Texts())
+	}
+}
+
+func TestRestoreHGHistoryMergesLocalFollows(t *testing.T) {
+	if !isPCAdditiveOrSettingsPath(companion.HongguoHistoryPath) {
+		t.Fatal("hongguo-history.json must be an additive PC companion path")
+	}
+	if !slices.Contains(companionFiles[companion.PartConfig], companion.HongguoHistoryPath) {
+		t.Fatalf("PartConfig missing %s: %v", companion.HongguoHistoryPath, companionFiles[companion.PartConfig])
+	}
+	a, profileDir := newCompanionClientTestApp(t, `{"companionMode":"client"}`)
+	localPath := filepath.Join(profileDir, "hongguo-history.json")
+	remotePath := filepath.Join(t.TempDir(), "remote.json")
+	local, err := hg.NewHistoryStore(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := hg.NewHistoryStore(remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.ToggleFavorite(hg.Series{ID: "local", Title: "PC本地剧"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.ToggleFavorite(hg.Series{ID: "remote", Title: "伴侣剧"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.restoreHGHistory(raw); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := hg.NewHistoryStore(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"local", "remote"} {
+		if got, ok := reopened.Get(id); !ok || !got.Favorited {
+			t.Fatalf("%s after companion sync = %+v, %v; want followed", id, got, ok)
+		}
 	}
 }

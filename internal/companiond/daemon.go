@@ -45,6 +45,7 @@ var exportFilesByPart = map[string][]string{
 	companion.PartConfig: {
 		"Douyin/settings.json",
 		"Douyin/live-follows.json",
+		companion.HongguoHistoryPath,
 		"Douyin/ximalaya-subs.json",
 		"Douyin/fanqie/fanqie-shelf.json",
 		"Douyin/tvbox/tvbox-state.json",

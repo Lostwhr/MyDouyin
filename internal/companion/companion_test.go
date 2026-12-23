@@ -402,3 +402,39 @@ func TestServerBindsDefaultPortWhenFree(t *testing.T) {
 		t.Fatalf("restarted Port() = %d, want DefaultPort %d", s2.Port(), DefaultPort)
 	}
 }
+
+// 收藏追剧 / 本地收藏 travel both ways over history/sync, keyed by (Source, ID),
+// so a phone's 红果/人人/懂片帝 favorites reach the desktop and vice versa.
+func TestHistorySyncExchangesBookmarksBothWays(t *testing.T) {
+	desk, _ := hub.OpenLog("")
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	desk.SaveBookmark(hub.Item{Source: hub.Source("dongpian"), ID: "av_desk", Title: "懂片帝桌面收藏", SavedAt: t0})
+	_, c := startPair(t, Handlers{History: desk})
+
+	phone := []hub.Item{
+		{Source: hub.Hongguo, ID: "hg_phone", Title: "红果追剧", SavedAt: t0.Add(time.Hour)},
+		{Source: hub.Source("renren"), ID: "rr_phone", Title: "人人追剧", SavedAt: t0.Add(2 * time.Hour)},
+		{Source: hub.Source("dongpian"), ID: "av_phone", Title: "懂片帝手机收藏", SavedAt: t0.Add(3 * time.Hour)},
+	}
+	for range 2 { // idempotent
+		res, err := c.SyncHistoryAndBookmarks(context.Background(), nil, phone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]hub.Item{}
+		for _, it := range res.Bookmarks {
+			got[it.Key()] = it
+		}
+		if len(got) != 4 {
+			t.Fatalf("merged bookmarks = %d, want 4: %+v", len(got), got)
+		}
+		for _, key := range []string{"dongpian:av_desk", "hongguo:hg_phone", "renren:rr_phone", "dongpian:av_phone"} {
+			if _, ok := got[key]; !ok {
+				t.Fatalf("missing %s in companion bookmarks: %+v", key, got)
+			}
+		}
+		if desk.BookmarkCount() != 4 {
+			t.Fatalf("desktop BookmarkCount = %d, want 4", desk.BookmarkCount())
+		}
+	}
+}

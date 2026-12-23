@@ -1,11 +1,15 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	mygo "github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/hg"
 )
 
 var hgBackupFilters = []mygo.FileFilter{{Name: "红果追剧备份", Extensions: []string{"json"}}}
@@ -82,4 +86,24 @@ func (a *app) hgImportBackupDialog(h *hgApp) {
 			a.toast = fmt.Sprintf("已导入红果追剧：新增 %d 部，更新进度 %d 部", res.Added, res.Updated)
 		})
 	}()
+}
+
+// restoreHGHistory merges a companion's 追剧 list and progress into the
+// desktop's hongguo-history.json. The caller has already closed the open
+// MyHongguo mode so its Flush cannot overwrite the synced file.
+func (a *app) restoreHGHistory(raw []byte) error {
+	profileDir := a.companionProfileDir()
+	if profileDir == "" {
+		return errors.New("找不到设置文件夹")
+	}
+	path := filepath.Join(profileDir, "hongguo", "hongguo-history.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	st, err := hg.NewHistoryStore(path)
+	if err != nil {
+		return err
+	}
+	_, err = st.ImportHistoryFile(raw)
+	return err
 }

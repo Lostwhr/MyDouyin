@@ -61,6 +61,41 @@ func (l *Log) SaveBookmark(it Item) {
 	l.scheduleLocked()
 }
 
+// MergeBookmarks unions incoming bookmarks into the local list, keyed by
+// (Source, ID). Used by the living-room companion's history/sync so 收藏追剧
+// and 本地收藏 cross devices without dropping the receiver's own bookmarks.
+// For an existing key the newest SavedAt wins and missing metadata is filled
+// from the local record, so a shallow sync payload never blanks a title/cover.
+func (l *Log) MergeBookmarks(items []Item) {
+	if l == nil || len(items) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, it := range items {
+		it.ID = strings.TrimSpace(it.ID)
+		if it.ID == "" {
+			continue
+		}
+		key := it.Key()
+		if prev, ok := l.bookmarks[key]; ok {
+			it = enrichBookmark(it, prev)
+			if !prev.SavedAt.IsZero() && (it.SavedAt.IsZero() || prev.SavedAt.After(it.SavedAt)) {
+				it.SavedAt = prev.SavedAt
+			}
+		} else {
+			if hist, ok := l.watched[key]; ok {
+				it = enrichBookmark(it, hist)
+			}
+			if it.SavedAt.IsZero() {
+				it.SavedAt = l.now().UTC()
+			}
+		}
+		l.bookmarks[key] = it
+	}
+	l.scheduleLocked()
+}
+
 // RemoveBookmark removes (src, id) from the local bookmark list.
 func (l *Log) RemoveBookmark(src Source, id string) bool {
 	if l == nil {

@@ -287,10 +287,10 @@ func (a *app) onCompanionClientStatus(client *companion.Client, runCtx context.C
 		if p, err := client.Ping(ctx); err == nil {
 			caps = append([]string(nil), p.Capabilities...)
 		}
-		var merged []hub.Item
+		var synced companion.HistorySync
 		if a.hub != nil {
-			if items, err := client.SyncHistory(ctx, a.hub.Recent(0)); err == nil {
-				merged = items
+			if res, err := client.SyncHistoryAndBookmarks(ctx, a.hub.Recent(0), a.hub.Bookmarks()); err == nil {
+				synced = res
 			}
 		}
 		a.post(func() {
@@ -305,9 +305,7 @@ func (a *app) onCompanionClientStatus(client *companion.Client, runCtx context.C
 				a.comp.cli.caps = caps
 				a.updatePCCompanionSnapshotCaps(targetID, caps)
 			}
-			if len(merged) > 0 {
-				a.mergeCompanionHubHistory(merged)
-			}
+			a.mergeCompanionHubSync(synced)
 			a.tvSyncCompanionEngine()
 		})
 	}()
@@ -331,7 +329,7 @@ func (a *app) companionClientHistoryChanged() {
 	a.comp.cli.histTimer = time.AfterFunc(companionClientHistoryDelay, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientHistTimeout)
 		defer cancel()
-		merged, err := client.SyncHistory(ctx, a.hub.Recent(0))
+		synced, err := client.SyncHistoryAndBookmarks(ctx, a.hub.Recent(0), a.hub.Bookmarks())
 		if err != nil {
 			return
 		}
@@ -339,16 +337,18 @@ func (a *app) companionClientHistoryChanged() {
 			if a.comp.cli.client != client {
 				return
 			}
-			a.mergeCompanionHubHistory(merged)
+			a.mergeCompanionHubSync(synced)
 		})
 	})
 }
 
-func (a *app) mergeCompanionHubHistory(merged []hub.Item) int {
+// mergeCompanionHubSync applies the companion's merged timeline and 收藏追剧
+// bookmarks to this PC client. Both are additive: local bookmarks survive.
+func (a *app) mergeCompanionHubSync(synced companion.HistorySync) int {
 	if a.hub == nil {
 		return 0
 	}
-	items := slices.DeleteFunc(append([]hub.Item(nil), merged...), func(it hub.Item) bool {
+	items := slices.DeleteFunc(append([]hub.Item(nil), synced.Items...), func(it hub.Item) bool {
 		return it.WatchedAt.IsZero()
 	})
 	if len(items) > 0 {
@@ -356,7 +356,11 @@ func (a *app) mergeCompanionHubHistory(merged []hub.Item) int {
 		a.hubRev++
 		a.hgTakeSyncedHistory()
 	}
-	return len(merged)
+	if len(synced.Bookmarks) > 0 {
+		a.hub.MergeBookmarks(synced.Bookmarks)
+		a.hubRev++
+	}
+	return len(synced.Items)
 }
 
 // parsePCCompanionAddr parses a companion host with an optional ":port".
@@ -463,9 +467,10 @@ func (a *app) companionClientStartPair() {
 	if probe == nil {
 		probe = companion.ProbeHost
 	}
-	var localHist []hub.Item
+	var localHist, localBookmarks []hub.Item
 	if a.hub != nil {
 		localHist = a.hub.Recent(0)
+		localBookmarks = a.hub.Bookmarks()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientSyncTimeout)
@@ -497,7 +502,7 @@ func (a *app) companionClientStartPair() {
 			})
 			return
 		}
-		fetched, syncErr := fetchCompanionBundle(ctx, client, peer, localHist)
+		fetched, syncErr := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
 		a.post(func() {
 			a.comp.cli.pairing = false
 			if a.comp.cli.client != client || a.comp.cli.syncSeq != seq {
@@ -524,13 +529,14 @@ func (a *app) companionClientStartPair() {
 }
 
 type fetchedCompanionBundle struct {
-	peer    companion.Peer
-	exp     companion.Export
-	caps    []string
-	history []hub.Item
+	peer      companion.Peer
+	exp       companion.Export
+	caps      []string
+	history   []hub.Item
+	bookmarks []hub.Item
 }
 
-func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer companion.Peer, localHist []hub.Item) (fetchedCompanionBundle, error) {
+func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer companion.Peer, localHist, localBookmarks []hub.Item) (fetchedCompanionBundle, error) {
 	exp, err := client.Export(ctx, companion.PartConfig, companion.PartSessions)
 	if err != nil {
 		return fetchedCompanionBundle{}, err
@@ -542,15 +548,16 @@ func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer co
 	if p, perr := client.Ping(ctx); perr == nil {
 		caps = append([]string(nil), p.Capabilities...)
 	}
-	var merged []hub.Item
-	if items, herr := client.SyncHistory(ctx, localHist); herr == nil {
-		merged = items
+	var synced companion.HistorySync
+	if res, herr := client.SyncHistoryAndBookmarks(ctx, localHist, localBookmarks); herr == nil {
+		synced = res
 	}
 	return fetchedCompanionBundle{
-		peer:    peer,
-		exp:     exp,
-		caps:    caps,
-		history: merged,
+		peer:      peer,
+		exp:       exp,
+		caps:      caps,
+		history:   synced.Items,
+		bookmarks: synced.Bookmarks,
 	}, nil
 }
 
@@ -564,11 +571,12 @@ func (a *app) companionClientSyncOnce(ctx context.Context) (companionClientSyncR
 	if !paired {
 		return companionClientSyncResult{}, companion.ErrNotPaired
 	}
-	var localHist []hub.Item
+	var localHist, localBookmarks []hub.Item
 	if a.hub != nil {
 		localHist = a.hub.Recent(0)
+		localBookmarks = a.hub.Bookmarks()
 	}
-	fetched, err := fetchCompanionBundle(ctx, client, peer, localHist)
+	fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
 	if err != nil {
 		a.comp.cli.lastErr = err.Error()
 		return companionClientSyncResult{}, err
@@ -597,14 +605,15 @@ func (a *app) companionClientSyncNow() {
 	a.comp.cli.lastErr = ""
 	a.comp.cli.syncSeq++
 	seq := a.comp.cli.syncSeq
-	var localHist []hub.Item
+	var localHist, localBookmarks []hub.Item
 	if a.hub != nil {
 		localHist = a.hub.Recent(0)
+		localBookmarks = a.hub.Bookmarks()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientSyncTimeout)
 		defer cancel()
-		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist)
+		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
 		a.post(func() {
 			a.comp.cli.syncing = false
 			if a.comp.cli.client != client || a.comp.cli.syncSeq != seq {
@@ -655,7 +664,10 @@ func (a *app) applyFetchedCompanionBundle(fetched fetchedCompanionBundle) (compa
 	a.comp.cli.caps = append([]string(nil), caps...)
 	a.comp.cli.lastSyncAt = now
 	a.comp.cli.snapshotPeer = ""
-	h := a.mergeCompanionHubHistory(fetched.history)
+	h := a.mergeCompanionHubSync(companion.HistorySync{
+		Items:     fetched.history,
+		Bookmarks: fetched.bookmarks,
+	})
 	a.tvSyncCompanionEngine()
 	return companionClientSyncResult{Files: n, History: h}, nil
 }
@@ -699,9 +711,10 @@ func (a *app) companionClientActivate(peerID string) (companionClientActivateRes
 	if runCtx == nil {
 		runCtx = context.Background()
 	}
-	var localHist []hub.Item
+	var localHist, localBookmarks []hub.Item
 	if a.hub != nil {
 		localHist = a.hub.Recent(0)
+		localBookmarks = a.hub.Bookmarks()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(runCtx, companionClientSwitchTimeout)
@@ -712,7 +725,7 @@ func (a *app) companionClientActivate(peerID string) (companionClientActivateRes
 		if cur, ok := client.Paired(); !ok || cur.ID != peer.ID {
 			return
 		}
-		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist)
+		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
 		if err != nil {
 			return
 		}
@@ -1006,6 +1019,7 @@ func isPCAdditiveOrSettingsPath(rel string) bool {
 	switch rel {
 	case "Douyin/settings.json",
 		"Douyin/live-follows.json",
+		companion.HongguoHistoryPath,
 		"Douyin/fanqie/fanqie-shelf.json",
 		"Douyin/fanqie/fanqie-sources.json",
 		"Douyin/ximalaya-subs.json",
@@ -1247,6 +1261,11 @@ func (a *app) importPCCompanionFilesWithCleanup(files []companion.File, ds pcCom
 			n++
 		case "Douyin/live-follows.json":
 			if err := a.restoreLiveBackup(f.Data); err != nil {
+				return n, managed, setProxy, setTTS, err
+			}
+			n++
+		case companion.HongguoHistoryPath:
+			if err := a.restoreHGHistory(f.Data); err != nil {
 				return n, managed, setProxy, setTTS, err
 			}
 			n++

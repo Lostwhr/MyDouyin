@@ -152,3 +152,47 @@ func TestBookmarksImmuneToClearEvictionAndIncognito(t *testing.T) {
 		t.Fatalf("incognito RemoveBookmark failed: %+v", l.Bookmarks())
 	}
 }
+
+// Companion history/sync unions 收藏追剧 across devices without dropping the
+// receiver's own bookmarks, and preserves the newest SavedAt for ordering.
+func TestMergeBookmarksUnionsAndKeepsMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.json")
+	l, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	l.SaveBookmark(Item{Source: Source("dongpian"), ID: "av_local", Title: "懂片帝本地收藏", SavedAt: t0})
+
+	l.MergeBookmarks([]Item{
+		{Source: Source("dongpian"), ID: "av_local", SavedAt: t0.Add(time.Hour)}, // newer, no title
+		{Source: Source("dongpian"), ID: "av_from_companion", Title: "懂片帝伴侣收藏", SavedAt: t0.Add(2 * time.Hour)},
+		{Source: Hongguo, ID: "hg_1", Title: "红果追剧", SavedAt: t0.Add(3 * time.Hour)},
+		{Source: Source("renren"), ID: "rr_1", Title: "人人追剧", SavedAt: t0.Add(4 * time.Hour)},
+	})
+	got := map[string]Item{}
+	for _, it := range l.Bookmarks() {
+		got[it.Key()] = it
+	}
+	if len(got) != 4 {
+		t.Fatalf("bookmarks = %d, want 4: %+v", len(got), got)
+	}
+	if it := got["dongpian:av_local"]; it.Title != "懂片帝本地收藏" || !it.SavedAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("merged existing bookmark = %+v; want local title and newer SavedAt", it)
+	}
+	for _, key := range []string{"dongpian:av_from_companion", "hongguo:hg_1", "renren:rr_1"} {
+		if _, ok := got[key]; !ok {
+			t.Fatalf("missing %s in merged bookmarks: %+v", key, got)
+		}
+	}
+	if err := l.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.BookmarkCount() != 4 {
+		t.Fatalf("persisted bookmarks = %d, want 4", reloaded.BookmarkCount())
+	}
+}

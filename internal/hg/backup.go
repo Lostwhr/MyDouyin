@@ -65,6 +65,20 @@ func parseBackup(data []byte) ([]WatchEntry, error) {
 	return f.Entries, nil
 }
 
+// ImportHistoryFile merges a raw on-disk hongguo-history.json exported by the
+// companion server. It shares ImportBackup's merge semantics but accepts the
+// store's own entries format instead of requiring the backup envelope.
+func (s *HistoryStore) ImportHistoryFile(data []byte) (BackupResult, error) {
+	if len(data) > maxBackupBytes {
+		return BackupResult{}, fmt.Errorf("%w：文件太大", ErrBadBackup)
+	}
+	var file historyFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return BackupResult{}, fmt.Errorf("%w：%v", ErrBadBackup, err)
+	}
+	return s.importEntries(file.Entries)
+}
+
 // ImportBackup merges a backup into the store. 追剧 adds up and progress only
 // moves forward (#1026): a series keeps whichever device got further, unless
 // it was rewound here after the backup's record. A series removed from
@@ -74,6 +88,10 @@ func (s *HistoryStore) ImportBackup(data []byte) (BackupResult, error) {
 	if err != nil {
 		return BackupResult{}, err
 	}
+	return s.importEntries(entries)
+}
+
+func (s *HistoryStore) importEntries(entries []WatchEntry) (BackupResult, error) {
 	var res BackupResult
 	s.mu.Lock()
 	for _, in := range entries {

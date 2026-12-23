@@ -2,6 +2,7 @@ package hg
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -69,5 +70,46 @@ func TestBackupKeepsFurthestProgressAndAddsUpFollows(t *testing.T) {
 	}
 	if _, err := phone.ImportBackup([]byte(`{"channels":[]}`)); !errors.Is(err, ErrBadBackup) {
 		t.Fatalf("a live follows file = %v, want ErrBadBackup", err)
+	}
+}
+
+// Companion sync passes the on-disk hongguo-history.json rather than a backup
+// envelope; its 追剧 and progress must merge with the same rules.
+func TestImportHistoryFileMergesCompanionDiskFormat(t *testing.T) {
+	dir := t.TempDir()
+	local, err := NewHistoryStore(filepath.Join(dir, "local.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := NewHistoryStore(filepath.Join(dir, "remote.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1 := Series{ID: "s1", Title: "甲", EpisodeCount: 20}
+	s2 := Series{ID: "s2", Title: "乙", EpisodeCount: 10}
+
+	if _, err := local.ToggleFavorite(s1); err != nil {
+		t.Fatal(err)
+	}
+	_ = local.RecordProgress(s1, Episode{ID: "e3", Index: 3, Duration: 90 * time.Second}, 10*time.Second)
+	_, _ = remote.ToggleFavorite(s1)
+	_, _ = remote.ToggleFavorite(s2)
+	_ = remote.RecordProgress(s1, Episode{ID: "e5", Index: 5, Duration: 90 * time.Second}, 30*time.Second)
+	if err := remote.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(remote.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := local.ImportHistoryFile(raw)
+	if err != nil || res.Added != 1 || res.Updated != 1 {
+		t.Fatalf("ImportHistoryFile = %+v, %v; want 1 added and 1 updated", res, err)
+	}
+	if got, _ := local.Get("s1"); !got.Favorited || got.EpisodeIndex != 5 {
+		t.Fatalf("s1 = %+v; want followed at ep 5", got)
+	}
+	if got, _ := local.Get("s2"); !got.Favorited || got.Title != "乙" {
+		t.Fatalf("s2 = %+v; want the remote 追剧 entry", got)
 	}
 }

@@ -474,10 +474,11 @@ func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error
 	}
 	items := slices.DeleteFunc(in.Items, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.h.History.RecordBatch(items)
+	s.h.History.MergeBookmarks(in.Bookmarks)
 	if s.h.HistorySynced != nil {
 		s.h.HistorySynced()
 	}
-	return HistorySync{Items: s.h.History.Recent(0)}, nil
+	return HistorySync{Items: s.h.History.Recent(0), Bookmarks: s.h.History.Bookmarks()}, nil
 }
 
 func (s *Server) ytPrepare(r *http.Request, _ Device, body []byte) (any, error) {

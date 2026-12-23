@@ -22,6 +22,7 @@ import (
 	"douyin/internal/davsync"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
+	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/live"
 	"douyin/internal/tvbox"
@@ -163,16 +164,18 @@ func (s *companionState) historyChanged() {
 	})
 }
 
-// syncHistory sends the TV's timeline and records the desktop's merged one:
-// both sides keep each item's latest play (hub.Log.Record is LWW by
-// WatchedAt), so repeating a sync changes nothing.
+// syncHistory sends the TV's timeline and 收藏追剧 bookmarks and records the
+// desktop's merged ones: both sides keep each item's latest play (hub.Log.Record
+// is LWW by WatchedAt) and union bookmarks, so repeating a sync changes nothing.
 func (s *companionState) syncHistory(ctx context.Context) (int, error) {
-	merged, err := s.client.SyncHistory(ctx, s.c.env.hub.Recent(0))
+	res, err := s.client.SyncHistoryAndBookmarks(ctx, s.c.env.hub.Recent(0), s.c.env.hub.Bookmarks())
 	if err != nil {
 		return 0, err
 	}
+	merged := res.Items
 	items := slices.DeleteFunc(merged, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.c.env.hub.RecordBatch(items)
+	s.c.env.hub.MergeBookmarks(res.Bookmarks)
 	s.c.profileMu.RLock()
 	if l := s.c.lazyModeOf(ModeHongguo); l != nil {
 		if h, ok := l.loaded().(*hongguoMode); ok {
@@ -720,6 +723,7 @@ func (c *Core) updateCompanionSnapshotCaps(peerID string, caps []string) {
 
 func isAdditiveOrSettingsPath(rel string) bool {
 	return rel == "Douyin/settings.json" || rel == "Douyin/live-follows.json" || rel == "Douyin/fanqie/fanqie-shelf.json" ||
+		rel == companion.HongguoHistoryPath ||
 		davsync.IsAccountList(rel) || rel == tvboxStatePath || companion.IsPluginAuthOrStatePath(rel)
 }
 
@@ -905,6 +909,13 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 		}
 		if rel == "Douyin/fanqie/fanqie-shelf.json" {
 			if err := c.importFanqieShelf(filepath.Join(root, filepath.FromSlash(rel)), f.Data); err != nil {
+				return n, managed, setProxy, setTTS, err
+			}
+			n++
+			continue
+		}
+		if rel == companion.HongguoHistoryPath {
+			if err := c.importHongguoHistory(filepath.Join(root, filepath.FromSlash(rel)), f.Data); err != nil {
 				return n, managed, setProxy, setTTS, err
 			}
 			n++
@@ -1134,6 +1145,20 @@ func (c *Core) applyDesktopTTSSettings(ds companionDesktopSettings, clearManaged
 		return hasTTS, err
 	}
 	return hasTTS, nil
+}
+
+// importHongguoHistory merges the companion's 追剧 list and watch progress
+// into the TV/phone's hongguo-history.json without dropping local series.
+func (c *Core) importHongguoHistory(path string, raw []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	st, err := hg.NewHistoryStore(path)
+	if err != nil {
+		return err
+	}
+	_, err = st.ImportHistoryFile(raw)
+	return err
 }
 
 // importFanqieShelf merges desktop Fanqie shelf and reading progress into the
