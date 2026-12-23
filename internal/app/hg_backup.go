@@ -130,7 +130,7 @@ func (a *app) companionHongguoSync(in []byte) ([]byte, bool, error) {
 	case r := <-done:
 		return r.out, r.changed, r.err
 	case <-time.After(8 * time.Second):
-		return nil, false, errors.New("伴侣同步红果追剧超时")
+		return nil, false, errors.New("companion sync of hongguo favorites timed out")
 	}
 }
 
