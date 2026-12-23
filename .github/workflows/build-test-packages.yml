@@ -42,10 +42,7 @@ jobs:
           fi
       - name: Check gofmt
         run: |
-          unformatted=$(gofmt -l internal/hg/backup.go internal/hg/backup_test.go internal/companion/protocol.go \
-            internal/core/companion.go internal/core/companion_test.go \
-            internal/app/companion.go internal/app/companion_client.go internal/app/companion_client_test.go \
-            internal/app/hg_backup.go internal/companiond/daemon.go internal/companiond/daemon_test.go)
+          unformatted=$(gofmt -l $(git diff --name-only --diff-filter=ACM origin/main...HEAD -- '*.go'))
           if [[ -n "$unformatted" ]]; then echo "::error::gofmt needed: $unformatted"; exit 1; fi
       - name: Run short tests on affected packages
         run: go test -short ./internal/hg/... ./internal/companion/... ./internal/core ./internal/app ./internal/companiond/...
