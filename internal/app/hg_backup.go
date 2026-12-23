@@ -96,7 +96,7 @@ func (a *app) restoreHGHistory(raw []byte) error {
 	if profileDir == "" {
 		return errors.New("找不到设置文件夹")
 	}
-	path := filepath.Join(profileDir, "hongguo", "hongguo-history.json")
+	path := filepath.Join(profileDir, "hongguo-history.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

@@ -42,6 +42,7 @@ jobs:
           fi
       - name: Check gofmt
         run: |
+          git fetch origin main --depth=1
           unformatted=$(gofmt -l $(git diff --name-only --diff-filter=ACM origin/main...HEAD -- '*.go'))
           if [[ -n "$unformatted" ]]; then echo "::error::gofmt needed: $unformatted"; exit 1; fi
       - name: Run short tests on affected packages
