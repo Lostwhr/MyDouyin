@@ -53,5 +53,6 @@ func (c *Core) bookmarks(r *http.Request) (any, error) {
 		return cards, nil
 	}
 	c.comp.historyChanged()
+	c.env.events.Emit(EvHistoryUpdated, map[string]any{"bookmarks": true})
 	return map[string]bool{"ok": true}, log.Flush()
 }

@@ -66,12 +66,15 @@ func (l *Log) SaveBookmark(it Item) {
 // and 本地收藏 cross devices without dropping the receiver's own bookmarks.
 // For an existing key the newest SavedAt wins and missing metadata is filled
 // from the local record, so a shallow sync payload never blanks a title/cover.
-func (l *Log) MergeBookmarks(items []Item) {
+// It reports whether the store actually changed, so callers can refresh UIs
+// only when a sync brought new or updated bookmarks.
+func (l *Log) MergeBookmarks(items []Item) bool {
 	if l == nil || len(items) == 0 {
-		return
+		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	changed := false
 	for _, it := range items {
 		it.ID = strings.TrimSpace(it.ID)
 		if it.ID == "" {
@@ -91,9 +94,15 @@ func (l *Log) MergeBookmarks(items []Item) {
 				it.SavedAt = l.now().UTC()
 			}
 		}
-		l.bookmarks[key] = it
+		if prev, ok := l.bookmarks[key]; !ok || prev != it {
+			l.bookmarks[key] = it
+			changed = true
+		}
 	}
-	l.scheduleLocked()
+	if changed {
+		l.scheduleLocked()
+	}
+	return changed
 }
 
 // RemoveBookmark removes (src, id) from the local bookmark list.

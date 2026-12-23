@@ -2048,6 +2048,10 @@ class AppViewModel internal constructor(
             }
             is CoreEvent.Toast -> showToast(event.message, event.level)
             is CoreEvent.DownloadUpdated -> downloads.onUpdated(event.download)
+            is CoreEvent.HistoryUpdated -> {
+                if (event.bookmarks) refreshBookmarks()
+                libraryRev++
+            }
             is CoreEvent.Unknown -> Unit
         }
     }
@@ -2532,6 +2536,9 @@ class AppViewModel internal constructor(
     }
 
     var showingBookmarks by mutableStateOf(false)
+    /** Bumped when the core's 本地收藏 changed: the library's shelves reload what they show. */
+    var libraryRev by mutableStateOf(0)
+        private set
         private set
     var bookmarks by mutableStateOf<Load<List<MediaCard>>>(Load.Loading)
         private set

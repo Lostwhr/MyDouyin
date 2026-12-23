@@ -98,4 +98,8 @@ const (
 	// EvDownloadUpdated is sent on every download state change and
 	// throttled progress step, with the DownloadItem as its payload.
 	EvDownloadUpdated = "download.updated"
+	// EvHistoryUpdated says the hub's 本地收藏 changed (a local bookmark was
+	// added/removed, or a companion sync merged new bookmarks): the library's
+	// 收藏追剧 shelves re-read /api/v1/hub/bookmarks when payload.bookmarks is true.
+	EvHistoryUpdated = "history.updated"
 )

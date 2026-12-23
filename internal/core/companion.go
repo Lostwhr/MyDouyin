@@ -175,7 +175,9 @@ func (s *companionState) syncHistory(ctx context.Context) (int, error) {
 	merged := res.Items
 	items := slices.DeleteFunc(merged, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.c.env.hub.RecordBatch(items)
-	s.c.env.hub.MergeBookmarks(res.Bookmarks)
+	if s.c.env.hub.MergeBookmarks(res.Bookmarks) {
+		s.c.env.events.Emit(EvHistoryUpdated, map[string]any{"bookmarks": true})
+	}
 	s.c.profileMu.RLock()
 	if l := s.c.lazyModeOf(ModeHongguo); l != nil {
 		if h, ok := l.loaded().(*hongguoMode); ok {

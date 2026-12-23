@@ -31,7 +31,7 @@
 >
 > 1. **收藏追剧跨端同步**：扩展 `/companion/v1/history/sync` 协议，在原有的「继续观看」(`watched`) 之外双向同步 `hub.json` 的 `bookmarks`（收藏追剧列表），覆盖红果短剧、人人视频、懂片帝等平台的本地收藏/追剧；本地收藏变更后约 10 秒防抖自动同步，协议向后兼容。
 > 2. **红果「我的追剧」同步**：修正红果追剧数据路径为 `Douyin/hongguo-history.json`，将其纳入伴侣配置导出清单，并在 Windows / Android / iOS 接收端按「追剧取并集、进度取更远、尊重本机取消追剧」策略合并导入，不覆盖本地数据。
-> 3. **懂片帝收藏进「收藏追剧」**：懂片帝插件新增 `favorites` 能力与 `favoritesFeed` 钩子（调用 `/v1/users/me/favorites`，签名请求、游标分页），并新增 `mine`（我的收藏）频道；Android / iOS 片库「收藏追剧」标签在红果、B 站、人人视频之外列出「懂片帝 · 我的收藏」，未登录时提示登录懂片帝，登录后展示账号收藏。
+> 3. **懂片帝收藏进「收藏追剧」**：懂片帝插件新增 `favorites` 能力与 `favoritesFeed` 钩子（调用 `/v1/users/me/favorites`，签名请求、游标分页），并新增 `mine`（我的收藏）频道；Android / iOS 片库「收藏追剧」标签在红果、B 站、人人视频之外列出「懂片帝 · 我的收藏」，未登录时提示登录懂片帝，登录后展示账号收藏。另为「收藏追剧」新增「懂片帝 · 本地收藏」条目，读取从伴侣同步来的 `hub.json` `bookmarks`（Windows 懂片帝页面的本地收藏），登录与否都显示；本地收藏变更时会发出 `history.updated` 事件刷新片库，Windows 作为伴侣服务端时还会主动推送 `companion.history` 让手机即时拉取（并集双向同步，不传播删除）。
 > 4. **构建范围与命名**：仅产出 Windows amd64（`MyDouyin.exe` 与 `mydouyin-setup-0.3.33-amd64.exe` 安装包）、Android arm64-v8a（`mydouyin-tv-0.4.12-arm64-v8a.apk`）、iOS 未签名 IPA（`mydouyin-ios-0.4.12-unsigned.ipa`）三个平台的定制包，文件名与上游原版同名、版本号沿用上游以便对照更新；不修改上游仓库、不提 PR。
 
 **开源原生十合一视频、直播、小说与有声书多端客户端（macOS / Windows / Linux / Android / Android TV / iOS / Docker Web 与伴侣）**

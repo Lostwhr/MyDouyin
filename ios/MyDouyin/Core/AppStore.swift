@@ -21,6 +21,8 @@ extension Notification.Name {
     static let myDouyinComicSourcesDidChange = Notification.Name("MyDouyin.ComicSourcesDidChange")
     /// A plugin's declarative settings changed (`plugin.settings_updated` or action with `reload: true`).
     static let myDouyinPluginSettingsDidChange = Notification.Name("MyDouyin.PluginSettingsDidChange")
+    /// 本地收藏 changed (`history.updated` with `bookmarks`): the library's 收藏追剧 shelves re-read them.
+    static let myDouyinBookmarksDidChange = Notification.Name("MyDouyin.BookmarksDidChange")
 }
 
 /// Bridge from AppStore / MiniAudioBar / AppRouter into the native audio player engine.
@@ -518,7 +520,11 @@ final class AppStore {
             async let history: Void = refreshHistory()
             _ = await (companion, history)
         case "history.updated":
+            let bookmarks = event.payload["bookmarks"]?.boolValue == true
             await refreshHistory()
+            if bookmarks {
+                NotificationCenter.default.post(name: .myDouyinBookmarksDidChange, object: self)
+            }
         case CoreEvent.remoteSourceAdded:
             await refreshTvboxSources()
         case CoreEvent.downloadUpdated:
@@ -1990,6 +1996,8 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
     func history(limit: Int) async throws -> [MediaCard] {
         await MainActor.run { Array(AppStore.shared.watchHistory.prefix(limit)) }
     }
+
+    func localBookmarks() async throws -> [MediaCard] { [] }
 
     func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData {
         throw Self.unsupported

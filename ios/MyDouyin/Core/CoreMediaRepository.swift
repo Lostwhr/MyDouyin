@@ -50,6 +50,8 @@ protocol AsyncMediaRepository: Sendable {
     func search(query: String, mode: ModeID?, cursor: String) async throws -> [SearchSectionData]
     func hotKeywords(for mode: ModeID) async throws -> [String]
     func history(limit: Int) async throws -> [MediaCard]
+    /// 本地收藏 (hub bookmarks): what this device or a synced desktop saved locally.
+    func localBookmarks() async throws -> [MediaCard]
     func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData
     func tvboxSources() async throws -> [TvboxSourceItem]
     func liveGroups() async throws -> [LiveGroupItem]
@@ -309,6 +311,10 @@ final class CoreMediaRepository: AsyncMediaRepository {
 
     func history(limit: Int) async throws -> [MediaCard] {
         try await client.history(limit: limit).map(card)
+    }
+
+    func localBookmarks() async throws -> [MediaCard] {
+        try await client.localBookmarks().map(card)
     }
 
     func play(

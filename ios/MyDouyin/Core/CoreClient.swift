@@ -329,6 +329,12 @@ final class CoreClient: Sendable {
         try await send("DELETE", ["hub", "history"], query: ["source": source.rawValue, "id": id])
     }
 
+    // MARK: - Local bookmarks (本地收藏, synced with the companion)
+
+    func localBookmarks() async throws -> [CoreMediaCard] {
+        try await get(["hub", "bookmarks"])
+    }
+
     // MARK: - Offline downloads
 
     func downloads() async throws -> [CoreDownloadItem] {

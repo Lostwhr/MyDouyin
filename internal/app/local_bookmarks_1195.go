@@ -26,7 +26,7 @@ func (a *app) toggleLocalBookmark(it hub.Item) bool {
 	}
 	saved := a.hub.ToggleBookmark(it)
 	a.hubRev++
-	a.companionClientHistoryChanged()
+	a.companionBookmarksChanged()
 	a.toast = onOff(saved, "已加入本地收藏", "已取消本地收藏")
 	return saved
 }
@@ -37,7 +37,7 @@ func (a *app) removeLocalBookmark(it hub.Item) {
 	}
 	if a.hub.RemoveBookmark(it.Source, it.ID) {
 		a.hubRev++
-		a.companionClientHistoryChanged()
+		a.companionBookmarksChanged()
 		a.toast = "已取消本地收藏"
 	}
 }
@@ -59,9 +59,20 @@ func (a *app) toggleDouyinLocalBookmark(s *slot) {
 	}
 	saved := a.hub.ToggleBookmark(it)
 	a.hubRev++
-	a.companionClientHistoryChanged()
+	a.companionBookmarksChanged()
 	s.v.Saved = saved
 	a.toast = onOff(saved, "未登录账号，已保存到「本地收藏」", "已从「本地收藏」移除")
+}
+
+// companionBookmarksChanged pushes a 本地收藏 change to the companion: when this
+// PC is the client it debounces a history/sync push; when it is the server it
+// tells connected phones to pull the merged bookmarks now, so a Windows
+// 本地收藏 addition reaches their 收藏追剧 without reconnecting.
+func (a *app) companionBookmarksChanged() {
+	a.companionClientHistoryChanged()
+	if a.comp.srv != nil {
+		a.comp.srv.HistoryChanged()
+	}
 }
 
 // openHubBookmarks opens the cross-mode Hub dialog directly on 本地收藏.

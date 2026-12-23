@@ -107,7 +107,12 @@ internal data class LibraryShelfSpec(
     val title: String,
     val style: PhoneCardStyle,
     val shelfIds: Set<String> = emptySet(),
-)
+    /** Reads `GET /api/v1/hub/bookmarks` (本地收藏, including those synced from the desktop) for [mode]. */
+    val localBookmarks: Boolean = false,
+) {
+    /** Unique per shelf: dongpian can have both its account favorites and its local 本地收藏 shelf. */
+    val key: String get() = mode.id + ":" + (if (localBookmarks) "@local" else channel)
+}
 
 internal enum class LibraryShelfGroup(val shelves: List<LibraryShelfSpec>) {
     COLLECTIONS(
@@ -116,6 +121,7 @@ internal enum class LibraryShelfGroup(val shelves: List<LibraryShelfSpec>) {
             LibraryShelfSpec(Mode.BILI, "mine", "B 站 · 我的收藏", PhoneCardStyle.LANDSCAPE, setOf("fav", "collections")),
             LibraryShelfSpec(Mode.RENREN, "mine", "人人视频 · 追剧", PhoneCardStyle.DRAMA_POSTER, setOf("favorites")),
             LibraryShelfSpec(Mode.DONGPIAN, "mine", "懂片帝 · 我的收藏", PhoneCardStyle.DRAMA_POSTER, setOf("favorites")),
+            LibraryShelfSpec(Mode.DONGPIAN, "", "懂片帝 · 本地收藏", PhoneCardStyle.DRAMA_POSTER, localBookmarks = true),
         ),
     ),
     BOOKSHELF(
@@ -134,9 +140,16 @@ internal sealed interface LibraryShelfResult {
 
 /** First page of the shelf's channel, deduplicated; a signed-out platform becomes a login hint. */
 internal suspend fun fetchLibraryShelf(client: CoreClient, spec: LibraryShelfSpec, label: String): LibraryShelfResult = try {
-    val page = client.feed(spec.mode, spec.channel)
-    val seen = HashSet<String>()
-    LibraryShelfResult.Ready((page.items + page.shelves.filter { it.id in spec.shelfIds }.flatMap { it.items }).filter { seen.add(it.id) })
+    if (spec.localBookmarks) {
+        // 本地收藏 (hub bookmarks): includes what a Windows desktop bookmarked locally
+        // and synced through the companion, shown even when the platform is signed out.
+        val seen = HashSet<String>()
+        LibraryShelfResult.Ready(client.localBookmarks().filter { it.source == spec.mode }.filter { seen.add(it.id) })
+    } else {
+        val page = client.feed(spec.mode, spec.channel)
+        val seen = HashSet<String>()
+        LibraryShelfResult.Ready((page.items + page.shelves.filter { it.id in spec.shelfIds }.flatMap { it.items }).filter { seen.add(it.id) })
+    }
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
@@ -150,12 +163,12 @@ internal suspend fun fetchLibraryShelf(client: CoreClient, spec: LibraryShelfSpe
 
 /** The library's platform shelves for this visit: fetched in parallel per group, seeding the collect marks. */
 private class LibraryShelves(private val vm: AppViewModel, private val scope: CoroutineScope) {
-    val results = mutableStateMapOf<Mode, LibraryShelfResult>()
+    val results = mutableStateMapOf<String, LibraryShelfResult>()
     val loading = mutableStateMapOf<LibraryShelfGroup, Boolean>()
 
     fun visible(group: LibraryShelfGroup) = group.shelves.filter { it.mode !in vm.hiddenModes }
 
-    fun loaded(group: LibraryShelfGroup) = visible(group).all { it.mode in results }
+    fun loaded(group: LibraryShelfGroup) = visible(group).all { it.key in results }
 
     fun load(group: LibraryShelfGroup) {
         val c = vm.client ?: return
@@ -164,7 +177,7 @@ private class LibraryShelves(private val vm: AppViewModel, private val scope: Co
         scope.launch {
             val fetched = visible(group).map { spec -> async { spec to fetchLibraryShelf(c, spec, vm.modeInfo(spec.mode).label) } }.awaitAll()
             fetched.forEach { (spec, result) ->
-                results[spec.mode] = result
+                results[spec.key] = result
                 if (result is LibraryShelfResult.Ready) result.items.forEach { vm.collectedCards.putIfAbsent(collectKey(it), true) }
             }
             loading[group] = false
@@ -173,7 +186,7 @@ private class LibraryShelves(private val vm: AppViewModel, private val scope: Co
 
     /** A shelf's cards minus those un-collected since it loaded. */
     fun items(spec: LibraryShelfSpec): List<MediaCard> =
-        (results[spec.mode] as? LibraryShelfResult.Ready)?.items.orEmpty().filter { vm.collectedCards[collectKey(it)] != false }
+        (results[spec.key] as? LibraryShelfResult.Ready)?.items.orEmpty().filter { vm.collectedCards[collectKey(it)] != false }
 }
 
 private fun LibraryShelfGroup.forTab(tab: PhoneLibraryTab): Boolean =
@@ -212,7 +225,7 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
         PhoneLibraryTab.SOURCES -> vm.refreshSources()
         PhoneLibraryTab.DOWNLOADS -> vm.downloads.refresh()
     }
-    LaunchedEffect(selectedTab) { if (selectedTab != PhoneLibraryTab.HISTORY) refresh(selectedTab) }
+    LaunchedEffect(selectedTab, vm.libraryRev) { if (selectedTab != PhoneLibraryTab.HISTORY) refresh(selectedTab) }
     // Searching the library looks through every shelf: the ones not opened yet load now.
     LaunchedEffect(trimmed.isNotEmpty()) {
         if (trimmed.isEmpty()) return@LaunchedEffect
@@ -316,25 +329,25 @@ private fun LazyListScope.libraryShelfItems(
     showEmpty: Boolean,
     query: String = "",
 ) {
-    val hints = mutableListOf<Pair<Mode, LibraryShelfResult.Hint>>()
+    val hints = mutableListOf<Pair<LibraryShelfSpec, LibraryShelfResult.Hint>>()
     var any = false
     shelves.visible(group).forEach { spec ->
-        val result = shelves.results[spec.mode]
-        if (result is LibraryShelfResult.Hint && query.isEmpty()) hints += spec.mode to result
+        val result = shelves.results[spec.key]
+        if (result is LibraryShelfResult.Hint && query.isEmpty()) hints += spec to result
         val items = shelves.items(spec).filter { query.isEmpty() || it.matches(query) }
         if (items.isEmpty()) return@forEach
         any = true
-        item(key = "shelf-head:${spec.mode.id}") { ModeShelfHeader(vm, spec.mode, spec.title, items.size) }
+        item(key = "shelf-head:${spec.key}") { ModeShelfHeader(vm, spec.mode, spec.title, items.size) }
         val style = if (spec.mode == Mode.HONGGUO && vm.hongguoList) PhoneCardStyle.HONGGUO_ROW else spec.style
-        phoneCardRows(vm, "shelf:${spec.mode.id}", style, items, phoneGridColumns(style, contentWidth), { vm.openCard(it, items) }) { onLong(it, items) }
+        phoneCardRows(vm, "shelf:${spec.key}", style, items, phoneGridColumns(style, contentWidth), { vm.openCard(it, items) }) { onLong(it, items) }
     }
     when {
         shelves.loading[group] == true -> item(key = "shelf-loading:${group.name}") {
             LibraryHintCard(vm, null, if (query.isEmpty()) "正在同步各平台的收藏…" else "正在同步各平台的收藏，结果还会增加…", login = false) {}
         }
-        hints.isNotEmpty() -> hints.forEach { (mode, hint) ->
-            item(key = "shelf-hint:${mode.id}") {
-                LibraryHintCard(vm, mode, hint.message, hint.login) { shelves.load(group) }
+        hints.isNotEmpty() -> hints.forEach { (spec, hint) ->
+            item(key = "shelf-hint:${spec.key}") {
+                LibraryHintCard(vm, spec.mode, hint.message, hint.login) { shelves.load(group) }
             }
         }
         !any && showEmpty -> item(key = "shelf-empty:${group.name}") {

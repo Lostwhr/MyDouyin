@@ -56,7 +56,7 @@ final class LibraryViewController: UIViewController {
 
     private var selectedTab: LibraryTab = .history
     private var sections: [LibrarySection] = []
-    private var shelfResults: [ModeID: ShelfResult] = [:]
+    private var shelfResults: [ShelfKey: ShelfResult] = [:]
     private var loadingTabs: Set<LibraryTab> = []
     /// Typed in the search bar: the library shows what matches across its tabs instead of one tab.
     private var libraryQuery = ""
@@ -119,6 +119,12 @@ final class LibraryViewController: UIViewController {
             self,
             selector: #selector(handleHongguoDidSync),
             name: .myDouyinHongguoDidSync,
+            object: store
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBookmarksDidChange),
+            name: .myDouyinBookmarksDidChange,
             object: store
         )
     }
@@ -403,6 +409,12 @@ final class LibraryViewController: UIViewController {
 
     // MARK: - Section Data
 
+    /// Identifies one shelf: a mode can have both its platform shelf and its 本地收藏 shelf.
+    struct ShelfKey: Hashable {
+        let mode: ModeID
+        let local: Bool
+    }
+
     /// One platform shelf a library tab gathers from the core's `mine`-style channels.
     struct RemoteShelf: Equatable {
         enum Style { case poster, landscape, books, audio }
@@ -413,6 +425,10 @@ final class LibraryViewController: UIViewController {
         /// The channel's shelves this one takes, all when nil: a `mine` page also lists what was watched,
         /// which was not collected (#1366).
         var shelfIds: Set<String>?
+        /// Reads 本地收藏 (`GET /api/v1/hub/bookmarks`, sync from a Windows desktop) for [mode] instead of a channel.
+        var localBookmarks = false
+
+        var key: ShelfKey { ShelfKey(mode: mode, local: localBookmarks) }
 
         func cards(in snapshot: FeedSnapshot) -> [MediaCard] {
             let shelves = snapshot.shelves.filter { shelfIds?.contains($0.id) ?? true }
@@ -442,6 +458,7 @@ final class LibraryViewController: UIViewController {
 
     private func remoteShelves(for tab: LibraryTab) -> [RemoteShelf] {
         Self.remoteShelves(for: tab, plugins: ModeRegistry.shared.installedPlugins ?? [], channels: store.channels(for:))
+            .filter { !$0.localBookmarks || ModeRegistry.shared.isInstalled($0.mode) }
     }
 
     private static let builtinShelves: [LibraryTab: [RemoteShelf]] = [
@@ -449,6 +466,7 @@ final class LibraryViewController: UIViewController {
             RemoteShelf(mode: .hongguo, channelId: "track", title: "红果 · 我的追剧", style: .poster),
             RemoteShelf(mode: .bili, channelId: "mine", title: "B 站 · 我的收藏", style: .landscape, shelfIds: ["fav", "collections"]),
             RemoteShelf(mode: .renren, channelId: "mine", title: "人人视频 · 追剧", style: .poster, shelfIds: ["favorites"]),
+            RemoteShelf(mode: .dongpian, channelId: "", title: "懂片帝 · 本地收藏", style: .poster, localBookmarks: true),
         ],
         .bookshelf: [
             RemoteShelf(mode: .fanqie, channelId: "shelf", title: "番茄小说 · 云书架", style: .books),
@@ -480,7 +498,7 @@ final class LibraryViewController: UIViewController {
         case .collections, .bookshelf:
             var hints: [LibraryHint] = []
             for shelf in remoteShelves(for: selectedTab) {
-                guard let result = shelfResults[shelf.mode] else { continue }
+                guard let result = shelfResults[shelf.key] else { continue }
                 if let hint = result.hint {
                     hints.append(hint)
                 }
@@ -534,7 +552,7 @@ final class LibraryViewController: UIViewController {
         if !history.isEmpty { built.append(.history(history)) }
         for tab in [LibraryTab.collections, .bookshelf] {
             for shelf in remoteShelves(for: tab) {
-                let items = matching(shelfResults[shelf.mode]?.items ?? [])
+                let items = matching(shelfResults[shelf.key]?.items ?? [])
                 guard !items.isEmpty else { continue }
                 switch shelf.style {
                 case .poster: built.append(.posterCollection(title: shelf.title, items: items))
@@ -566,15 +584,15 @@ final class LibraryViewController: UIViewController {
                 _ = try? await self.store.loadChannels(for: mode)
             }
             let shelves = self.remoteShelves(for: tab)
-            let results = await withTaskGroup(of: (ModeID, ShelfResult).self) { group in
+            let results = await withTaskGroup(of: (ShelfKey, ShelfResult).self) { group in
                 for shelf in shelves {
                     group.addTask { [store] in
-                        await (shelf.mode, Self.fetch(shelf, store: store))
+                        await (shelf.key, Self.fetch(shelf, store: store))
                     }
                 }
-                var collected: [ModeID: ShelfResult] = [:]
-                for await (mode, result) in group {
-                    collected[mode] = result
+                var collected: [ShelfKey: ShelfResult] = [:]
+                for await (key, result) in group {
+                    collected[key] = result
                 }
                 return collected
             }
@@ -587,6 +605,12 @@ final class LibraryViewController: UIViewController {
 
     private static func fetch(_ shelf: RemoteShelf, store: AppStore) async -> ShelfResult {
         do {
+            if shelf.localBookmarks {
+                var seen = Set<String>()
+                let items = try await store.media().localBookmarks()
+                    .filter { $0.source == shelf.mode && seen.insert($0.id).inserted }
+                return ShelfResult(items: items)
+            }
             let page = try await store.media().feed(mode: shelf.mode, channelId: shelf.channelId, cursor: "", filter: [:])
             return ShelfResult(items: shelf.cards(in: page.snapshot))
         } catch {
@@ -873,7 +897,9 @@ final class LibraryViewController: UIViewController {
                 if card.source == .hongguo {
                     self.loadRemoteShelves(for: .collections)
                 } else {
-                    self.shelfResults[card.source]?.items.removeAll { $0.id == card.id }
+                    for key in Array(self.shelfResults.keys) where key.mode == card.source {
+                        self.shelfResults[key]?.items.removeAll { $0.id == card.id }
+                    }
                     self.rebuildSections()
                 }
                 ToastPresenter.show("已取消收藏「\(card.title)」", in: self)
@@ -903,6 +929,22 @@ final class LibraryViewController: UIViewController {
 
     @objc private func handleHongguoDidSync() {
         if selectedTab == .collections { loadRemoteShelves(for: .collections) }
+    }
+
+    /// 本地收藏 changed (a bookmark edit, or a companion sync from the desktop): re-read only the local shelves.
+    @objc private func handleBookmarksDidChange() {
+        guard selectedTab == .collections else { return }
+        let local = remoteShelves(for: .collections).filter(\.localBookmarks)
+        guard !local.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            var results: [ShelfKey: ShelfResult] = [:]
+            for shelf in local {
+                results[shelf.key] = await Self.fetch(shelf, store: self.store)
+            }
+            self.shelfResults.merge(results) { _, new in new }
+            self.rebuildSections()
+        }
     }
 
     @objc private func handleAudioDidChange() {
@@ -1959,7 +2001,7 @@ extension LibraryViewController: UISearchResultsUpdating {
         libraryQuery = query
         if starting {
             for tab in [LibraryTab.collections, .bookshelf]
-            where remoteShelves(for: tab).contains(where: { shelfResults[$0.mode] == nil }) {
+            where remoteShelves(for: tab).contains(where: { shelfResults[$0.key] == nil }) {
                 loadRemoteShelves(for: tab)
             }
             Task { [weak self] in

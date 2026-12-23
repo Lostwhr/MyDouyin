@@ -59,6 +59,7 @@ class PhoneLibraryUiTest {
                 } else feed()
                 "/api/v1/modes/renren/feed" -> feed(MediaCard(Mode.RENREN, "rr1", "漫长的季节"))
                 "/api/v1/modes/dongpian/feed" -> feed()
+                "/api/v1/hub/bookmarks" -> PhoneTestCore.json("[]")
                 "/api/v1/modes/fanqie/feed" -> feed(MediaCard(Mode.FANQIE, "fq1", "诡秘之主", author = "爱潜水的乌贼"))
                 "/api/v1/modes/ximalaya/feed" -> feed(MediaCard(Mode.XIMALAYA, "xm1", "三国演义评书", totalEpisodes = 120))
                 "/api/v1/downloads" -> PhoneTestCore.json(
@@ -121,6 +122,33 @@ class PhoneLibraryUiTest {
         compose.onNodeWithText("收藏追剧").performClick()
         core.await { compose.onAllNodes(hasText("懂片帝收藏剧")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("懂片帝收藏剧").assertIsDisplayed()
+    }
+
+    /** 本地收藏 synced from the desktop (e.g. dongpian bookmarks) shows in 收藏追剧 as its own shelf. */
+    @Test
+    fun dongpianLocalBookmarksShowInCollections() {
+        val before = core.route
+        core.route = { req, body ->
+            if (req.requestUrl?.encodedPath == "/api/v1/hub/bookmarks") {
+                PhoneTestCore.json(
+                    CoreJson.encodeToString(
+                        listOf(
+                            MediaCard(Mode.DONGPIAN, "dp_local", "懂片帝本地收藏剧"),
+                            MediaCard(Mode.BILI, "bv_local", "其它来源本地收藏"),
+                        ),
+                    ),
+                )
+            } else {
+                before(req, body)
+            }
+        }
+        openLibrary()
+        compose.onNodeWithText("收藏追剧").performClick()
+        core.await { compose.onAllNodes(hasText("懂片帝本地收藏剧")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("懂片帝本地收藏剧").assertIsDisplayed()
+        assertTrue(core.paths().contains("/api/v1/hub/bookmarks"))
+        // The 懂片帝 · 本地收藏 shelf only lists dongpian's own bookmarks.
+        assertTrue(compose.onAllNodes(hasText("其它来源本地收藏")).fetchSemanticsNodes().isEmpty())
     }
 
     /** #1366: a `mine` page also lists what was watched; only what was collected belongs under 收藏追剧 and 书架订阅. */
