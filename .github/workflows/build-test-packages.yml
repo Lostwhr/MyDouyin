@@ -32,7 +32,7 @@ concurrency:
 jobs:
   test:
     name: Go test & gofmt
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'all'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
