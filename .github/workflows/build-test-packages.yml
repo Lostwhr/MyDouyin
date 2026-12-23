@@ -118,9 +118,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'ios'
   ios:
     name: iOS unsigned IPA (iOS 15.0+)
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'ios'
     runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
