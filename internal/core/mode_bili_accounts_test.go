@@ -79,6 +79,7 @@ func fakeBiliPassport(t *testing.T, scans ...biliUser) *httptest.Server {
 // its profile in configDir, so a second start reads what the first saved.
 func startBiliAccountsCore(t *testing.T, srv *httptest.Server, dataDir, configDir string) *Core {
 	t.Helper()
+	isolateUserConfig(t)
 	swap(t, &newBiliService, func(cfg bili.Config) tvBiliService {
 		cfg.HTTPClient, cfg.BaseURL, cfg.PassportURL, cfg.WebURL = srv.Client(), srv.URL, srv.URL, srv.URL
 		return bili.New(cfg)

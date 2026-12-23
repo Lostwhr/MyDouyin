@@ -1544,6 +1544,10 @@ final class AppStore {
             )).favoriteCount
             if card.source == .hongguo {
                 notifyHongguoTrackChanged()
+            } else {
+                // 懂片帝等本地书签型收藏: refresh 收藏追剧 right away, not only when the
+                // core's history.updated event arrives.
+                NotificationCenter.default.post(name: .myDouyinBookmarksDidChange, object: self)
             }
             return count
         } catch {

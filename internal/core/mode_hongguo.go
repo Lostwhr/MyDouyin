@@ -1854,25 +1854,10 @@ func (h *hongguoMode) Interact(ctx context.Context, in Interaction) (PlayActions
 		// Allow unfollowing even when upstream metadata for a delisted season fails (#1267).
 		s = hg.Series{ID: id}
 	}
-	if h.signedIn() {
-		favs, err := h.acct.SetCloudFavorite(ctx, s.ID, in.On)
-		if err != nil {
-			return PlayActions{}, hgError(err)
-		}
-		h.mu.Lock()
-		if len(favs) > 0 || !in.On {
-			favSet := make(map[string]hg.Series, len(favs))
-			for _, f := range favs {
-				if f.Series.ID != "" {
-					favSet[f.Series.ID] = f.Series
-				}
-			}
-			h.cloudFavs = favSet
-		} else {
-			h.cloudFavs[s.ID] = s
-		}
-		h.mu.Unlock()
-	}
+	// The device's own 追剧 list changes first and is the answer, as on the
+	// desktop: a slow or failing account write never undoes the local mark, so
+	// a phone's new 追剧 still shows up and syncs through the companion.
+	//
 	// A season is followed by its own id only: never by another season of
 	// its drama (#1078).
 	changed := false
@@ -1892,6 +1877,27 @@ func (h *hongguoMode) Interact(ctx context.Context, in Interaction) (PlayActions
 				c.comp.historyChanged()
 			}
 		}
+	}
+	if h.signedIn() {
+		favs, err := h.acct.SetCloudFavorite(ctx, s.ID, in.On)
+		h.mu.Lock()
+		switch {
+		case err == nil && (len(favs) > 0 || !in.On):
+			favSet := make(map[string]hg.Series, len(favs))
+			for _, f := range favs {
+				if f.Series.ID != "" {
+					favSet[f.Series.ID] = f.Series
+				}
+			}
+			h.cloudFavs = favSet
+		case err == nil:
+			h.cloudFavs[s.ID] = s
+		case !in.On:
+			// The account write failed; keep the local unfollow visible instead
+			// of letting a stale cloud favorite report it as followed.
+			delete(h.cloudFavs, s.ID)
+		}
+		h.mu.Unlock()
 	}
 	return PlayActions{CanCollect: true, Collected: h.isFavorited(s.ID), FavoriteCount: s.FollowCount}, nil
 }

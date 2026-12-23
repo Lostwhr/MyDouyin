@@ -1866,6 +1866,7 @@ func (a *app) hgSetFavorite(series hg.Series, on bool) {
 	h.saveTrackUpdates()
 	a.toast = onOff(on, "已加入追剧", "已取消追剧")
 	a.hgSyncFavorite(series, on)
+	a.companionBookmarksChanged()
 }
 
 // hgRemoveHistory takes a series out of 最近观看 on this device. A record

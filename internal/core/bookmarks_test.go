@@ -7,6 +7,7 @@ import (
 )
 
 func TestLocalBookmarksSurviveHistoryClearAndRestart(t *testing.T) {
+	isolateUserConfig(t)
 	data, cache := t.TempDir(), t.TempDir()
 	start := func() *Core {
 		c, err := Start(data, cache, Config{})

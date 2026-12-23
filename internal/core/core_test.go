@@ -25,8 +25,25 @@ import (
 	"douyin/internal/hub"
 )
 
+// isolateUserConfig points os.UserConfigDir at a per-test directory. On
+// Windows it reads APPDATA and ignores HOME/XDG_CONFIG_HOME, so without this
+// a core test would read and write the real %APPDATA%\Douyin profile.
+func isolateUserConfig(t interface {
+	Helper()
+	TempDir() string
+	Setenv(string, string)
+}) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if dir := os.Getenv("APPDATA"); dir == "" || !strings.HasPrefix(dir, os.TempDir()) {
+			t.Setenv("APPDATA", t.TempDir())
+		}
+	}
+}
+
 func startCore(t *testing.T, cfg Config) *Core {
 	t.Helper()
+	isolateUserConfig(t)
 	c, err := Start(t.TempDir(), t.TempDir(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -512,6 +529,7 @@ func TestHistoryFiltersUnknownHubSources(t *testing.T) {
 }
 
 func BenchmarkMergedHistory(b *testing.B) {
+	isolateUserConfig(b)
 	c, err := Start(b.TempDir(), b.TempDir(), Config{})
 	if err != nil {
 		b.Fatal(err)

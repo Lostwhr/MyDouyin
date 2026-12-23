@@ -289,7 +289,7 @@ func (a *app) onCompanionClientStatus(client *companion.Client, runCtx context.C
 		}
 		var synced companion.HistorySync
 		if a.hub != nil {
-			if res, err := client.SyncHistoryAndBookmarks(ctx, a.hub.Recent(0), a.hub.Bookmarks()); err == nil {
+			if res, err := client.SyncHistoryAndHongguo(ctx, a.hub.Recent(0), a.hub.Bookmarks(), a.localHongguoHistoryFile()); err == nil {
 				synced = res
 			}
 		}
@@ -329,7 +329,7 @@ func (a *app) companionClientHistoryChanged() {
 	a.comp.cli.histTimer = time.AfterFunc(companionClientHistoryDelay, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientHistTimeout)
 		defer cancel()
-		synced, err := client.SyncHistoryAndBookmarks(ctx, a.hub.Recent(0), a.hub.Bookmarks())
+		synced, err := client.SyncHistoryAndHongguo(ctx, a.hub.Recent(0), a.hub.Bookmarks(), a.localHongguoHistoryFile())
 		if err != nil {
 			return
 		}
@@ -342,8 +342,28 @@ func (a *app) companionClientHistoryChanged() {
 	})
 }
 
-// mergeCompanionHubSync applies the companion's merged timeline and 收藏追剧
-// bookmarks to this PC client. Both are additive: local bookmarks survive.
+// localHongguoHistoryFile is this PC's 红果追剧 list to hand the companion:
+// the open MyHongguo store's entries when there is one, else hongguo-history.json.
+func (a *app) localHongguoHistoryFile() []byte {
+	if a.hg != nil && a.hg.hist != nil {
+		if raw, err := a.hg.hist.ExportHistoryFile(); err == nil && len(raw) > 0 {
+			return raw
+		}
+	}
+	dir := a.companionProfileDir()
+	if dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "hongguo-history.json"))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	return raw
+}
+
+// mergeCompanionHubSync applies the companion's merged timeline, 收藏追剧
+// bookmarks and 红果追剧 list to this PC client. All are additive: local
+// bookmarks and 追剧 survive.
 func (a *app) mergeCompanionHubSync(synced companion.HistorySync) int {
 	if a.hub == nil {
 		return 0
@@ -359,6 +379,9 @@ func (a *app) mergeCompanionHubSync(synced companion.HistorySync) int {
 	if len(synced.Bookmarks) > 0 {
 		a.hub.MergeBookmarks(synced.Bookmarks)
 		a.hubRev++
+	}
+	if len(synced.Hongguo) > 0 {
+		_, _, _ = a.mergeCompanionHongguo(synced.Hongguo)
 	}
 	return len(synced.Items)
 }
@@ -502,7 +525,7 @@ func (a *app) companionClientStartPair() {
 			})
 			return
 		}
-		fetched, syncErr := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
+		fetched, syncErr := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks, a.localHongguoHistoryFile())
 		a.post(func() {
 			a.comp.cli.pairing = false
 			if a.comp.cli.client != client || a.comp.cli.syncSeq != seq {
@@ -534,9 +557,10 @@ type fetchedCompanionBundle struct {
 	caps      []string
 	history   []hub.Item
 	bookmarks []hub.Item
+	hongguo   []byte
 }
 
-func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer companion.Peer, localHist, localBookmarks []hub.Item) (fetchedCompanionBundle, error) {
+func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer companion.Peer, localHist, localBookmarks []hub.Item, localHongguo []byte) (fetchedCompanionBundle, error) {
 	exp, err := client.Export(ctx, companion.PartConfig, companion.PartSessions)
 	if err != nil {
 		return fetchedCompanionBundle{}, err
@@ -549,7 +573,7 @@ func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer co
 		caps = append([]string(nil), p.Capabilities...)
 	}
 	var synced companion.HistorySync
-	if res, herr := client.SyncHistoryAndBookmarks(ctx, localHist, localBookmarks); herr == nil {
+	if res, herr := client.SyncHistoryAndHongguo(ctx, localHist, localBookmarks, localHongguo); herr == nil {
 		synced = res
 	}
 	return fetchedCompanionBundle{
@@ -558,6 +582,7 @@ func fetchCompanionBundle(ctx context.Context, client *companion.Client, peer co
 		caps:      caps,
 		history:   synced.Items,
 		bookmarks: synced.Bookmarks,
+		hongguo:   synced.Hongguo,
 	}, nil
 }
 
@@ -576,7 +601,7 @@ func (a *app) companionClientSyncOnce(ctx context.Context) (companionClientSyncR
 		localHist = a.hub.Recent(0)
 		localBookmarks = a.hub.Bookmarks()
 	}
-	fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
+	fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks, a.localHongguoHistoryFile())
 	if err != nil {
 		a.comp.cli.lastErr = err.Error()
 		return companionClientSyncResult{}, err
@@ -610,10 +635,11 @@ func (a *app) companionClientSyncNow() {
 		localHist = a.hub.Recent(0)
 		localBookmarks = a.hub.Bookmarks()
 	}
+	localHongguo := a.localHongguoHistoryFile()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), companionClientSyncTimeout)
 		defer cancel()
-		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
+		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks, localHongguo)
 		a.post(func() {
 			a.comp.cli.syncing = false
 			if a.comp.cli.client != client || a.comp.cli.syncSeq != seq {
@@ -667,6 +693,7 @@ func (a *app) applyFetchedCompanionBundle(fetched fetchedCompanionBundle) (compa
 	h := a.mergeCompanionHubSync(companion.HistorySync{
 		Items:     fetched.history,
 		Bookmarks: fetched.bookmarks,
+		Hongguo:   fetched.hongguo,
 	})
 	a.tvSyncCompanionEngine()
 	return companionClientSyncResult{Files: n, History: h}, nil
@@ -716,6 +743,7 @@ func (a *app) companionClientActivate(peerID string) (companionClientActivateRes
 		localHist = a.hub.Recent(0)
 		localBookmarks = a.hub.Bookmarks()
 	}
+	localHongguo := a.localHongguoHistoryFile()
 	go func() {
 		ctx, cancel := context.WithTimeout(runCtx, companionClientSwitchTimeout)
 		defer cancel()
@@ -725,7 +753,7 @@ func (a *app) companionClientActivate(peerID string) (companionClientActivateRes
 		if cur, ok := client.Paired(); !ok || cur.ID != peer.ID {
 			return
 		}
-		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks)
+		fetched, err := fetchCompanionBundle(ctx, client, peer, localHist, localBookmarks, localHongguo)
 		if err != nil {
 			return
 		}

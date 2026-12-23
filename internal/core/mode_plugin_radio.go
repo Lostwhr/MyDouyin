@@ -54,5 +54,6 @@ func (p *pluginMode) collectStation(id string, on bool) (PlayActions, error) {
 	if err := p.e.hub.Flush(); err != nil {
 		return PlayActions{}, err
 	}
+	p.notifyLocalBookmarksChanged()
 	return PlayActions{CanCollect: true, Collected: on}, nil
 }

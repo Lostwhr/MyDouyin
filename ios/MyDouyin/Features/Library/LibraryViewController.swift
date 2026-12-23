@@ -58,6 +58,9 @@ final class LibraryViewController: UIViewController {
     private var sections: [LibrarySection] = []
     private var shelfResults: [ShelfKey: ShelfResult] = [:]
     private var loadingTabs: Set<LibraryTab> = []
+    /// Latest load generation per tab: a reload while one is in flight supersedes it,
+    /// so a stale reply (fetched before a new collect) never overwrites the newer shelves.
+    private var shelfLoadGen: [LibraryTab: Int] = [:]
     /// Typed in the search bar: the library shows what matches across its tabs instead of one tab.
     private var libraryQuery = ""
     private let searchController = UISearchController(searchResultsController: nil)
@@ -573,8 +576,10 @@ final class LibraryViewController: UIViewController {
     }
 
     /// Fetches the tab's platform shelves in parallel; a signed-out or failing platform leaves a hint instead.
+    /// A reload started while one is in flight takes over: the older reply is dropped when it returns.
     private func loadRemoteShelves(for tab: LibraryTab) {
-        guard !loadingTabs.contains(tab) else { return }
+        let gen = (shelfLoadGen[tab] ?? 0) + 1
+        shelfLoadGen[tab] = gen
         loadingTabs.insert(tab)
         rebuildSections()
         Task { [weak self] in
@@ -596,6 +601,7 @@ final class LibraryViewController: UIViewController {
                 }
                 return collected
             }
+            guard self.shelfLoadGen[tab] == gen else { return }
             self.shelfResults.merge(results) { _, new in new }
             self.loadingTabs.remove(tab)
             self.collectionView.refreshControl?.endRefreshing()
@@ -931,20 +937,11 @@ final class LibraryViewController: UIViewController {
         if selectedTab == .collections { loadRemoteShelves(for: .collections) }
     }
 
-    /// 本地收藏 changed (a bookmark edit, or a companion sync from the desktop): re-read only the local shelves.
+    /// 本地收藏 changed (a bookmark edit, or a companion sync from the desktop): re-read the
+    /// collections tab, superseding any load already in flight so the new bookmark shows at once.
     @objc private func handleBookmarksDidChange() {
         guard selectedTab == .collections else { return }
-        let local = remoteShelves(for: .collections).filter(\.localBookmarks)
-        guard !local.isEmpty else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            var results: [ShelfKey: ShelfResult] = [:]
-            for shelf in local {
-                results[shelf.key] = await Self.fetch(shelf, store: self.store)
-            }
-            self.shelfResults.merge(results) { _, new in new }
-            self.rebuildSections()
-        }
+        loadRemoteShelves(for: .collections)
     }
 
     @objc private func handleAudioDidChange() {

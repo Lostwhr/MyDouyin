@@ -11,6 +11,7 @@ import (
 )
 
 func TestYTProgressSurvivesRestart(t *testing.T) {
+	isolateUserConfig(t)
 	data := t.TempDir()
 	ws := fakeWatch()
 	ws.Detail.DurationSec = 200

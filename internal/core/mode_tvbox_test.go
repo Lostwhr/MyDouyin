@@ -111,6 +111,7 @@ func (a apiClient) do(method, path string, in, out any) {
 }
 
 func TestTVBoxSubscriptionToPlayback(t *testing.T) {
+	isolateUserConfig(t)
 	srv := fakeTVBox(t, 2)
 	c, err := Start(t.TempDir(), t.TempDir(), Config{})
 	if err != nil {
@@ -454,6 +455,7 @@ func TestTVBoxSearchGuidesMissingAndroidSourceEngine(t *testing.T) {
 }
 
 func TestTVBoxLiveCustomUserAgent(t *testing.T) {
+	isolateUserConfig(t)
 	t.Setenv("HOME", t.TempDir())
 	var mu sync.Mutex
 	wantUA := "AptvPlayer/1.4.10"

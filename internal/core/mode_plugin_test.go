@@ -970,6 +970,7 @@ export async function resolvePlayable(token: string, _preferredProviderId: strin
 }
 
 func TestPluginModeLiveRadioStreamSessionAndNonRangeRelay(t *testing.T) {
+	isolateUserConfig(t)
 	t.Setenv("HOME", t.TempDir())
 
 	// 1. Verify pluginStreamType classifies live audio, progressive codecs, and live HLS for ExoPlayer.

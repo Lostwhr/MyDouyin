@@ -16,6 +16,7 @@ import (
 // TikTok signs every call in a page; with no companion and no WebView the
 // For You feed asks for one instead of reaching TikTok unsigned.
 func TestTikTokFeedWithoutSignerAsksForCompanion(t *testing.T) {
+	isolateUserConfig(t)
 	c, err := Start(t.TempDir(), t.TempDir(), Config{})
 	if err != nil {
 		t.Fatal(err)

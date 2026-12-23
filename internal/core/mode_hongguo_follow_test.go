@@ -98,7 +98,7 @@ func TestHongguoFollowCloudSeason(t *testing.T) {
 		t.Fatalf("account removals = %v", acct.removed)
 	}
 	if err != nil || actions.Collected || !h.isFavorited(first.ID) || len(h.hist.Favorites()) != 0 || len(h.hist.Recent()) != 1 {
-		t.Fatalf("unfollow = %+v, %v", actions, err)
+		t.Fatalf("unfollow = %+v, %v; first=%v favs=%d recent=%d", actions, err, h.isFavorited(first.ID), len(h.hist.Favorites()), len(h.hist.Recent()))
 	}
 }
 

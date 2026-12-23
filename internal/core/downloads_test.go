@@ -31,6 +31,7 @@ func (f *streamBili) PlayURL(_ context.Context, _ string, cid int64, _ int) (bil
 // before the test ends.
 func startStreamCore(t *testing.T, dataDir, streamURL string) (c *Core, stop func()) {
 	t.Helper()
+	isolateUserConfig(t)
 	swap(t, &newBiliService, func(bili.Config) tvBiliService { return &streamBili{streamURL: streamURL} })
 	c, err := Start(dataDir, t.TempDir(), Config{})
 	if err != nil {

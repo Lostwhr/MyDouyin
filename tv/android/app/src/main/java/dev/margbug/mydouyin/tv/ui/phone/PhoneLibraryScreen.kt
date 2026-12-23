@@ -165,6 +165,7 @@ internal suspend fun fetchLibraryShelf(client: CoreClient, spec: LibraryShelfSpe
 private class LibraryShelves(private val vm: AppViewModel, private val scope: CoroutineScope) {
     val results = mutableStateMapOf<String, LibraryShelfResult>()
     val loading = mutableStateMapOf<LibraryShelfGroup, Boolean>()
+    private val loadGen = mutableMapOf<LibraryShelfGroup, Int>()
 
     fun visible(group: LibraryShelfGroup) = group.shelves.filter { it.mode !in vm.hiddenModes }
 
@@ -172,16 +173,21 @@ private class LibraryShelves(private val vm: AppViewModel, private val scope: Co
 
     fun load(group: LibraryShelfGroup) {
         val c = vm.client ?: return
-        if (loading[group] == true) return
+        val gen = (loadGen[group] ?: 0) + 1
+        loadGen[group] = gen
         loading[group] = true
         scope.launch {
-            val fetched = visible(group).map { spec -> async { spec to fetchLibraryShelf(c, spec, vm.modeInfo(spec.mode).label) } }.awaitAll()
-            fetched.forEach { (spec, result) ->
-                results[spec.key] = result
-                // A shelf card is collected now: overwrite a stale false left by an earlier un-collect.
-                if (result is LibraryShelfResult.Ready) result.items.forEach { vm.collectedCards[collectKey(it)] = true }
+            try {
+                val fetched = visible(group).map { spec -> async { spec to fetchLibraryShelf(c, spec, vm.modeInfo(spec.mode).label) } }.awaitAll()
+                if (loadGen[group] != gen) return@launch
+                fetched.forEach { (spec, result) ->
+                    results[spec.key] = result
+                    // A shelf card is collected now: overwrite a stale false left by an earlier un-collect.
+                    if (result is LibraryShelfResult.Ready) result.items.forEach { vm.collectedCards[collectKey(it)] = true }
+                }
+            } finally {
+                if (loadGen[group] == gen) loading[group] = false
             }
-            loading[group] = false
         }
     }
 

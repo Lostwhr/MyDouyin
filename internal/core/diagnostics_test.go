@@ -10,6 +10,7 @@ import (
 )
 
 func TestRemoteDiagnosticsSnapshotAndHTML(t *testing.T) {
+	isolateUserConfig(t)
 	c, err := Start(t.TempDir(), t.TempDir(), Config{
 		DeviceName:      "LivingRoomTV",
 		AppVersion:      "0.3.12",

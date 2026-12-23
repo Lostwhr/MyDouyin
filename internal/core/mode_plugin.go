@@ -1506,6 +1506,11 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 		if det.Social != nil {
 			out.Collected = det.Social.Collected
 		}
+	} else if p.localCollectFallback() {
+		// A plugin with account favorites but no write interaction (懂片帝)
+		// keeps 收藏/追剧 in this device's 本地收藏 so it syncs via companion.
+		out.CanCollect = true
+		out.Collected = p.localCollected(card.ID)
 	}
 	if strings.EqualFold(det.Card.ContentKind, plugin.ContentKindGallery) || len(det.Images) > 0 {
 		out.PostBody = p.galleryPostBody(det)
@@ -2424,6 +2429,8 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 	}
 	if p.mode == "radio" {
 		sess.Actions = PlayActions{CanCollect: true, Collected: p.e.hub.IsBookmarked(hubSource(p.mode), variantID)}
+	} else if p.localCollectFallback() {
+		sess.Actions = PlayActions{CanCollect: true, Collected: p.localCollected(variantID)}
 	}
 	if realEpID != "" && p.supportsDanmaku() {
 		sess.Danmaku = DanmakuInfo{
@@ -3753,6 +3760,78 @@ func (p *pluginMode) Emotes(ctx context.Context) ([]EmotePackage, error) {
 	return []EmotePackage{pkg}, nil
 }
 
+// localCollectFallback reports whether the plugin's 收藏/追剧 lives in this
+// device's 本地收藏 (hub bookmarks) instead of the platform account: a plugin
+// that serves account favorites but cannot write them (懂片帝).
+func (p *pluginMode) localCollectFallback() bool {
+	m := p.manifest()
+	return !m.HasCapability(plugin.CapInteract) && m.HasCapability(plugin.CapFavorites)
+}
+
+func (p *pluginMode) localCollected(id string) bool {
+	return p.e != nil && p.e.hub != nil && p.e.hub.IsBookmarked(hubSource(p.mode), strings.TrimSpace(id))
+}
+
+func (p *pluginMode) notifyLocalBookmarksChanged() {
+	if p.e == nil {
+		return
+	}
+	if p.e.events != nil {
+		p.e.events.Emit(EvHistoryUpdated, map[string]any{"bookmarks": true})
+	}
+	if c := p.e.core(); c != nil && c.comp != nil {
+		c.comp.historyChanged()
+	}
+}
+
+// collectLocalBookmark is the collect action of a localCollectFallback plugin:
+// it upserts or removes a 本地收藏 bookmark so the card shows in 收藏追剧 and
+// reaches the paired companion server.
+func (p *pluginMode) collectLocalBookmark(ctx context.Context, in Interaction) (PlayActions, error) {
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return PlayActions{}, errBadRequest("缺少 id")
+	}
+	src := hubSource(p.mode)
+	if !in.On {
+		if p.e.hub.RemoveBookmark(src, id) {
+			if err := p.e.hub.Flush(); err != nil {
+				return PlayActions{}, err
+			}
+			p.notifyLocalBookmarksChanged()
+		}
+		return PlayActions{CanCollect: true, Collected: false}, nil
+	}
+	var card MediaCard
+	if b, ok := p.bundles.get(id); ok && b.Detail.Card.ID != "" {
+		card = p.catalogCard(b.Detail.Card)
+	}
+	if det, err := p.inst.Detail(ctx, id); err == nil && det.Card.ID != "" {
+		card = p.catalogCard(det.Card)
+	}
+	if card.ID == "" {
+		return PlayActions{}, errBadRequest("缺少 id")
+	}
+	contentKind, _ := card.Extra["contentKind"].(string)
+	it := hub.Item{
+		Source: src, ID: id, Title: card.Title, Author: card.Author, UID: card.AuthorID,
+		Cover: rawCover(card.Cover), ContentKind: contentKind,
+		Episode: card.Episode, TotalEpisodes: card.TotalEpisodes,
+	}
+	if strings.TrimSpace(it.Title) == "" {
+		it.Title = id
+	}
+	changed := !p.e.hub.IsBookmarked(src, id)
+	p.e.hub.SaveBookmark(it)
+	if err := p.e.hub.Flush(); err != nil {
+		return PlayActions{}, err
+	}
+	if changed {
+		p.notifyLocalBookmarksChanged()
+	}
+	return PlayActions{CanCollect: true, Collected: true}, nil
+}
+
 // noteActions is a social note's like / collect / follow bar.
 func (p *pluginMode) noteActions(s plugin.NoteSocial) PlayActions {
 	can := p.manifest().HasCapability(plugin.CapInteract)
@@ -3770,6 +3849,9 @@ func (p *pluginMode) noteActions(s plugin.NoteSocial) PlayActions {
 func (p *pluginMode) Interact(ctx context.Context, in Interaction) (PlayActions, error) {
 	if p.mode == "radio" && in.Action == plugin.InteractCollect {
 		return p.collectStation(strings.TrimSpace(in.ID), in.On)
+	}
+	if in.Action == plugin.InteractCollect && p.localCollectFallback() {
+		return p.collectLocalBookmark(ctx, in)
 	}
 	msg := p.label() + "不支持互动"
 	ia, ok := p.inst.(plugin.Interactor)

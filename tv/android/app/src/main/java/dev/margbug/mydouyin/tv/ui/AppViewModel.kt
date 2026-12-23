@@ -2576,6 +2576,7 @@ class AppViewModel internal constructor(
                     }
                 }
                 refreshBookmarks()
+                libraryRev++
                 showToast(if (save) "已加入本地收藏" else "已取消本地收藏")
             }.onFailure(::showError)
         }
@@ -2819,7 +2820,8 @@ class AppViewModel internal constructor(
     /** Collect marks the phone UI knows of, by [collectKey]: seeded from the library's shelves, flipped by [toggleCollectCard]. */
     internal val collectedCards = mutableStateMapOf<String, Boolean>()
 
-    internal fun isCardCollected(card: MediaCard): Boolean = collectedCards[collectKey(card)] == true
+    internal fun isCardCollected(card: MediaCard): Boolean =
+        collectedCards[collectKey(card)] ?: (card.source == Mode.DONGPIAN && bookmarked(card))
 
     /**
      * Collects (追剧, 书架, 收藏) or un-collects [card] in its platform account (iOS `setCollectedRemotely`):
@@ -2834,6 +2836,7 @@ class AppViewModel internal constructor(
             runCatching { c.interact(InteractRequest(card.source, card.id, InteractAction.COLLECT, wanted, card.creatorAuthorId)) }
                 .onSuccess { a ->
                     collectedCards[key] = a.collected
+                    libraryRev++
                     showToast(collectToastFor(card.source, a.collected, card.title))
                 }
                 .onFailure {
@@ -3363,6 +3366,7 @@ class AppViewModel internal constructor(
             runCatching { c.interact(InteractRequest(card.source, card.id, action, target, card.authorId)) }
                 .onSuccess { a ->
                     detail = detail?.copy(load = Load.Ready(det.copy(collected = a.collected, followed = a.followed)))
+                    if (action == InteractAction.COLLECT) libraryRev++
                     if (card.source == Mode.FANQIE) {
                         invalidateFanqieShelves()
                     } else if (card.source == Mode.XIMALAYA || card.source == Mode.WEREAD || isComicMode(card.source)) {

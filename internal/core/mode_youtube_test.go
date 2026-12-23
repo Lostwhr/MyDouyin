@@ -121,6 +121,7 @@ func fakeWatch() *yt.WatchSession {
 // startYTCore starts a core whose YouTube is fake.
 func startYTCore(t *testing.T) *Core {
 	t.Helper()
+	isolateUserConfig(t)
 	old := newYTService
 	newYTService = func(yt.Config) yt.Service { return &fakeYT{ws: fakeWatch()} }
 	t.Cleanup(func() { newYTService = old })

@@ -85,8 +85,11 @@ func TestHongguoInteractCloudErrorAndSiblingSeasonCache1267(t *testing.T) {
 	swap(t, &newHGService, func(hg.Config) (hg.Service, error) { return svc, nil })
 	swap(t, &newHGAccount, func(hg.Service, string) hgAccount { return acct })
 	c := startCore(t, Config{})
-	if code := call(t, c, "POST", "/api/v1/play/interact", Interaction{Source: ModeHongguo, ID: s1.ID, Action: "collect", On: false}, nil); code == http.StatusOK {
-		t.Fatalf("expected error on SetCloudFavorite failure, got 200")
+	var actions PlayActions
+	// A failed account write must not undo the device's own 追剧: the local
+	// follow list is the source of truth and syncs through the companion.
+	if code := call(t, c, "POST", "/api/v1/play/interact", Interaction{Source: ModeHongguo, ID: s1.ID, Action: "collect", On: false}, &actions); code != http.StatusOK || actions.Collected {
+		t.Fatalf("cloud error unfollow = HTTP %d actions=%+v, want local unfollow", code, actions)
 	}
 	acct.setErr, svc.failID = nil, s1.ID
 	if code := call(t, c, "POST", "/api/v1/play/interact", Interaction{Source: ModeHongguo, ID: s1.ID, Action: "collect", On: false}, nil); code != http.StatusOK {
