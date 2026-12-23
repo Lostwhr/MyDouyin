@@ -32,7 +32,7 @@ concurrency:
 jobs:
   test:
     name: Go test & gofmt
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == '<TARGET>'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -57,7 +57,7 @@ jobs:
 
   windows:
     name: Windows amd64 test build
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == '<TARGET>'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'windows'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -81,7 +81,7 @@ jobs:
 
   android:
     name: Android TV/phone debug APK
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == '<TARGET>'
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -118,6 +118,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'ios'
   ios:
     name: iOS unsigned IPA (iOS 15.0+)
     runs-on: macos-26-intel
