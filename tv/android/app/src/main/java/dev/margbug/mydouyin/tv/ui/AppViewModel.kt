@@ -2536,9 +2536,9 @@ class AppViewModel internal constructor(
     }
 
     var showingBookmarks by mutableStateOf(false)
+        private set
     /** Bumped when the core's 本地收藏 changed: the library's shelves reload what they show. */
     var libraryRev by mutableStateOf(0)
-        private set
         private set
     var bookmarks by mutableStateOf<Load<List<MediaCard>>>(Load.Loading)
         private set
