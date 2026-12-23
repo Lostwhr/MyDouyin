@@ -1875,12 +1875,24 @@ func (h *hongguoMode) Interact(ctx context.Context, in Interaction) (PlayActions
 	}
 	// A season is followed by its own id only: never by another season of
 	// its drama (#1078).
+	changed := false
 	if h.hist.IsFavorited(s.ID) != in.On {
 		if _, err := h.hist.ToggleFavorite(s); err != nil {
 			return PlayActions{}, err
 		}
+		changed = true
 	}
 	_ = h.hist.SetUnfollowed(s.ID, !in.On)
+	if changed {
+		// The library's 收藏追剧 shelf and the companion both want the new list:
+		// tell the phones to re-read shelves and push it to the paired server.
+		if c := h.e.core(); c != nil {
+			c.env.events.Emit(EvHistoryUpdated, map[string]any{"hongguo": true})
+			if c.comp != nil {
+				c.comp.historyChanged()
+			}
+		}
+	}
 	return PlayActions{CanCollect: true, Collected: h.isFavorited(s.ID), FavoriteCount: s.FollowCount}, nil
 }
 

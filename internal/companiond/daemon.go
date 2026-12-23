@@ -18,6 +18,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/companion"
+	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
@@ -130,6 +131,7 @@ type Server struct {
 	httpClient  *http.Client
 	settings    *settingsStore
 	hubLog      *hub.Log
+	hgHist      *hg.HistoryStore
 	plugins     *plugin.Registry
 	ownsPlugins bool
 	tvbox       *tvboxManager
@@ -198,6 +200,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("companiond: open hub log: %w", err)
 	}
+	hgHist, err := hg.NewHistoryStore(filepath.Join(dataDir, "Douyin", "hongguo-history.json"))
+	if err != nil {
+		return nil, fmt.Errorf("companiond: open hongguo history: %w", err)
+	}
 
 	outboundHTTP := cfg.HTTPClient
 	if outboundHTTP == nil {
@@ -237,6 +243,7 @@ func New(cfg Config) (*Server, error) {
 		httpClient:     outboundHTTP,
 		settings:       settings,
 		hubLog:         hubLog,
+		hgHist:         hgHist,
 		plugins:        reg,
 		ownsPlugins:    ownsPlugins,
 		tvbox:          tvb,
@@ -311,6 +318,7 @@ func (s *Server) startCompanionServer() (*companion.Server, error) {
 	handlers := companion.Handlers{
 		Export:    s.exportCompanionFiles,
 		History:   s.hubLog,
+		Hongguo:   s.syncHongguo,
 		EngineURL: s.tvbox.EngineURL,
 	}
 	serverName := s.settings.ServerName()
@@ -383,6 +391,25 @@ func pickFreeTCPPort() (int, error) {
 
 // Close shuts down the Admin HTTP server, Companion server, TVBox JVM engine,
 // and flushes the watch history log to disk.
+// syncHongguo merges a phone's 红果追剧 list (hongguo-history.json entries)
+// into the daemon's and returns the merged one; changed says the daemon
+// gained a series or newer progress.
+func (s *Server) syncHongguo(in []byte) ([]byte, bool, error) {
+	if s.hgHist == nil {
+		return nil, false, errors.New("红果追剧不可用")
+	}
+	changed := false
+	if len(in) > 0 {
+		res, err := s.hgHist.ImportHistoryFile(in)
+		if err != nil {
+			return nil, false, err
+		}
+		changed = res.Added+res.Updated > 0
+	}
+	out, err := s.hgHist.ExportHistoryFile()
+	return out, changed, err
+}
+
 func (s *Server) Close() error {
 	if s.television != nil {
 		s.television.close()
@@ -409,6 +436,11 @@ func (s *Server) Close() error {
 	}
 	if s.hubLog != nil {
 		if err := s.hubLog.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if s.hgHist != nil {
+		if err := s.hgHist.Flush(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

@@ -223,6 +223,7 @@ func (a *app) companionHandlers() companion.Handlers {
 	return companion.Handlers{
 		Export:        a.companionExport,
 		History:       a.hub,
+		Hongguo:       a.companionHongguoSync,
 		HistorySynced: func() {
 			a.post(func() {
 				a.hubRev++

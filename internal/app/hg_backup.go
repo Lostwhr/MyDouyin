@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	mygo "github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -106,4 +107,66 @@ func (a *app) restoreHGHistory(raw []byte) error {
 	}
 	_, err = st.ImportHistoryFile(raw)
 	return err
+}
+
+// companionHongguoSync merges a phone's 红果追剧 list into this PC's and
+// returns the merged file. The open MyHongguo store is used when there is one
+// (the window's thread owns it), else hongguo-history.json directly.
+func (a *app) companionHongguoSync(in []byte) ([]byte, bool, error) {
+	if a.win == nil {
+		return a.mergeCompanionHongguo(in)
+	}
+	type result struct {
+		out     []byte
+		changed bool
+		err     error
+	}
+	done := make(chan result, 1)
+	a.post(func() {
+		out, changed, err := a.mergeCompanionHongguo(in)
+		done <- result{out, changed, err}
+	})
+	select {
+	case r := <-done:
+		return r.out, r.changed, r.err
+	case <-time.After(8 * time.Second):
+		return nil, false, errors.New("伴侣同步红果追剧超时")
+	}
+}
+
+func (a *app) mergeCompanionHongguo(in []byte) ([]byte, bool, error) {
+	profileDir := a.companionProfileDir()
+	if profileDir == "" {
+		return nil, false, errors.New("找不到设置文件夹")
+	}
+	path := filepath.Join(profileDir, "hongguo-history.json")
+	var st *hg.HistoryStore
+	if a.hg != nil && a.hg.hist != nil {
+		st = a.hg.hist
+	} else {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, false, err
+		}
+		opened, err := hg.NewHistoryStore(path)
+		if err != nil {
+			return nil, false, err
+		}
+		st = opened
+	}
+	changed := false
+	if len(in) > 0 {
+		res, err := st.ImportHistoryFile(in)
+		if err != nil {
+			return nil, false, err
+		}
+		changed = res.Added+res.Updated > 0
+	}
+	out, err := st.ExportHistoryFile()
+	if err != nil {
+		return nil, false, err
+	}
+	if changed && a.hg != nil && a.hg.hist != nil {
+		a.hg.trackRev++
+	}
+	return out, changed, nil
 }

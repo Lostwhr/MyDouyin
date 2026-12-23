@@ -164,11 +164,13 @@ func (s *companionState) historyChanged() {
 	})
 }
 
-// syncHistory sends the TV's timeline and 收藏追剧 bookmarks and records the
-// desktop's merged ones: both sides keep each item's latest play (hub.Log.Record
-// is LWW by WatchedAt) and union bookmarks, so repeating a sync changes nothing.
+// syncHistory sends the TV's timeline, 收藏追剧 bookmarks and 红果追剧 list
+// (hongguo-history.json) and records the desktop's merged ones: both sides
+// keep each item's latest play (hub.Log.Record is LWW by WatchedAt), union
+// bookmarks, and union 追剧 with progress only moving forward, so repeating a
+// sync changes nothing.
 func (s *companionState) syncHistory(ctx context.Context) (int, error) {
-	res, err := s.client.SyncHistoryAndBookmarks(ctx, s.c.env.hub.Recent(0), s.c.env.hub.Bookmarks())
+	res, err := s.client.SyncHistoryAndHongguo(ctx, s.c.env.hub.Recent(0), s.c.env.hub.Bookmarks(), s.c.companionHongguoFile())
 	if err != nil {
 		return 0, err
 	}
@@ -178,6 +180,9 @@ func (s *companionState) syncHistory(ctx context.Context) (int, error) {
 	if s.c.env.hub.MergeBookmarks(res.Bookmarks) {
 		s.c.env.events.Emit(EvHistoryUpdated, map[string]any{"bookmarks": true})
 	}
+	if s.c.applyCompanionHongguo(res.Hongguo) {
+		s.c.env.events.Emit(EvHistoryUpdated, map[string]any{"hongguo": true})
+	}
 	s.c.profileMu.RLock()
 	if l := s.c.lazyModeOf(ModeHongguo); l != nil {
 		if h, ok := l.loaded().(*hongguoMode); ok {
@@ -186,6 +191,63 @@ func (s *companionState) syncHistory(ctx context.Context) (int, error) {
 	}
 	s.c.profileMu.RUnlock()
 	return len(merged), nil
+}
+
+// companionHongguoFile is this device's 红果追剧 list to hand the companion:
+// the open MyHongguo store's entries when there is one, else the file as it
+// was last saved. Nil when the device has no 红果记录 at all.
+func (c *Core) companionHongguoFile() []byte {
+	c.profileMu.RLock()
+	if l := c.lazyModeOf(ModeHongguo); l != nil {
+		if h, ok := l.loaded().(*hongguoMode); ok && h.hist != nil {
+			raw, err := h.hist.ExportHistoryFile()
+			c.profileMu.RUnlock()
+			if err == nil && len(raw) > 0 {
+				return raw
+			}
+			return nil
+		}
+	}
+	c.profileMu.RUnlock()
+	if c.env.profileDir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(c.env.profileDir, "hongguo-history.json"))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	return raw
+}
+
+// applyCompanionHongguo merges the companion's 红果追剧 file into this device
+// (the open store when there is one, else hongguo-history.json) and reports
+// whether any series or progress was added.
+func (c *Core) applyCompanionHongguo(raw []byte) bool {
+	if len(raw) == 0 || c.env.profileDir == "" {
+		return false
+	}
+	c.profileMu.Lock()
+	defer c.profileMu.Unlock()
+	if l := c.lazyModeOf(ModeHongguo); l != nil {
+		if h, ok := l.loaded().(*hongguoMode); ok && h.hist != nil {
+			res, err := h.hist.ImportHistoryFile(raw)
+			if err != nil || res.Added+res.Updated == 0 {
+				return false
+			}
+			_ = h.hist.Flush()
+			return true
+		}
+	}
+	path := filepath.Join(c.env.profileDir, "hongguo-history.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false
+	}
+	st, err := hg.NewHistoryStore(path)
+	if err != nil {
+		return false
+	}
+	res, err := st.ImportHistoryFile(raw)
+	return err == nil && res.Added+res.Updated > 0
 }
 
 // offloadClient is the companion client as the modes' offloader.

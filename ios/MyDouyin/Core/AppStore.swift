@@ -521,9 +521,13 @@ final class AppStore {
             _ = await (companion, history)
         case "history.updated":
             let bookmarks = event.payload["bookmarks"]?.boolValue == true
+            let hongguo = event.payload["hongguo"]?.boolValue == true
             await refreshHistory()
             if bookmarks {
                 NotificationCenter.default.post(name: .myDouyinBookmarksDidChange, object: self)
+            }
+            if hongguo {
+                NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
             }
         case CoreEvent.remoteSourceAdded:
             await refreshTvboxSources()

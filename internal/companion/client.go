@@ -498,8 +498,19 @@ func (c *Client) SyncHistory(ctx context.Context, items []hub.Item) ([]hub.Item,
 // bookmarks with the companion in one request. Both sides union bookmarks, so
 // a client can push its own favorites and pull the companion's at the same time.
 func (c *Client) SyncHistoryAndBookmarks(ctx context.Context, items, bookmarks []hub.Item) (HistorySync, error) {
+	return c.SyncHistoryAndHongguo(ctx, items, bookmarks, nil)
+}
+
+// SyncHistoryAndHongguo also exchanges the device's 红果追剧 history file
+// (hongguo-history.json): its entries go up, the merged ones come back.
+// An empty hongguo only pulls the companion's list.
+func (c *Client) SyncHistoryAndHongguo(ctx context.Context, items, bookmarks []hub.Item, hongguo []byte) (HistorySync, error) {
+	in := HistorySync{Items: items, Bookmarks: bookmarks}
+	if len(hongguo) > 0 {
+		in.Hongguo = json.RawMessage(hongguo)
+	}
 	var out HistorySync
-	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", HistorySync{Items: items, Bookmarks: bookmarks}, &out)
+	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", in, &out)
 	return out, err
 }
 

@@ -65,6 +65,20 @@ func parseBackup(data []byte) ([]WatchEntry, error) {
 	return f.Entries, nil
 }
 
+// ExportHistoryFile renders the store as the raw on-disk hongguo-history.json
+// object. A phone hands this to the companion server and receives the merged
+// one back, so MyHongguo 追剧 lists travel between devices without an account.
+func (s *HistoryStore) ExportHistoryFile() ([]byte, error) {
+	s.mu.RLock()
+	entries := make([]WatchEntry, 0, len(s.entries))
+	for _, e := range s.entries {
+		entries = append(entries, cloneWatchEntry(e))
+	}
+	s.mu.RUnlock()
+	sortEntriesNewestFirst(entries)
+	return json.Marshal(historyFile{Entries: entries})
+}
+
 // ImportHistoryFile merges a raw on-disk hongguo-history.json exported by the
 // companion server. It shares ImportBackup's merge semantics but accepts the
 // store's own entries format instead of requiring the backup envelope.

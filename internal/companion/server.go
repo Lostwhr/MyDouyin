@@ -38,6 +38,11 @@ type Handlers struct {
 	History *hub.Log
 	// HistorySynced, if set, runs after a TV's timeline merged into History.
 	HistorySynced func()
+	// Hongguo, if set, merges a client's 红果追剧 history file into the
+	// server's and returns the merged one; changed says the server's copy
+	// gained entries. It runs even when the client sent none, so a phone can
+	// pull the server's list.
+	Hongguo func(in []byte) (merged []byte, changed bool, err error)
 	// YTPrepare runs the desktop's YouTube signer.
 	YTPrepare func(ctx context.Context, req YTPrepareRequest) (YTPrepareResult, error)
 	// WebEval runs on the desktop's Douyin or TikTok page.
@@ -474,11 +479,23 @@ func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error
 	}
 	items := slices.DeleteFunc(in.Items, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.h.History.RecordBatch(items)
-	s.h.History.MergeBookmarks(in.Bookmarks)
+	changed := s.h.History.MergeBookmarks(in.Bookmarks)
+	out := HistorySync{Items: s.h.History.Recent(0), Bookmarks: s.h.History.Bookmarks()}
+	if s.h.Hongguo != nil {
+		if merged, hgChanged, err := s.h.Hongguo(in.Hongguo); err == nil {
+			out.Hongguo = merged
+			changed = changed || hgChanged
+		}
+	}
 	if s.h.HistorySynced != nil {
 		s.h.HistorySynced()
 	}
-	return HistorySync{Items: s.h.History.Recent(0), Bookmarks: s.h.History.Bookmarks()}, nil
+	if changed {
+		// Tell every other connected device to pull the merged list now, so a
+		// phone's new bookmark or 追剧 shows up on the TV within seconds.
+		s.HistoryChanged()
+	}
+	return out, nil
 }
 
 func (s *Server) ytPrepare(r *http.Request, _ Device, body []byte) (any, error) {

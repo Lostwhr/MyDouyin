@@ -178,7 +178,8 @@ private class LibraryShelves(private val vm: AppViewModel, private val scope: Co
             val fetched = visible(group).map { spec -> async { spec to fetchLibraryShelf(c, spec, vm.modeInfo(spec.mode).label) } }.awaitAll()
             fetched.forEach { (spec, result) ->
                 results[spec.key] = result
-                if (result is LibraryShelfResult.Ready) result.items.forEach { vm.collectedCards.putIfAbsent(collectKey(it), true) }
+                // A shelf card is collected now: overwrite a stale false left by an earlier un-collect.
+                if (result is LibraryShelfResult.Ready) result.items.forEach { vm.collectedCards[collectKey(it)] = true }
             }
             loading[group] = false
         }

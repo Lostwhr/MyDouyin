@@ -794,6 +794,14 @@ func (e *env) peerMode(m Mode) (adapter, error) {
 	return v.(*Core).modeLocked(m)
 }
 
+// core is the Core registered for this env, if any.
+func (e *env) core() *Core {
+	if v, ok := envCores.Load(e); ok {
+		return v.(*Core)
+	}
+	return nil
+}
+
 // loadedPeerMode returns another mode's adapter on the same Core only if it is
 // already initialized, without triggering lazy construction.
 func (e *env) loadedPeerMode(m Mode) adapter {

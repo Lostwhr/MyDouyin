@@ -16,8 +16,8 @@ sealed interface CoreEvent {
     @Serializable data class CompanionChanged(val paired: Boolean = false, val online: Boolean = false, val peerName: String = "") : CoreEvent
     @Serializable data class AuthUpdated(val mode: Mode, val signedIn: Boolean = false, val account: String = "") : CoreEvent
     @Serializable data class PluginSettingsUpdated(val mode: Mode, val reload: Boolean = false) : CoreEvent
-    /** The core's 本地收藏 changed (bookmark edit or companion sync): library shelves re-read them. */
-    @Serializable data class HistoryUpdated(val bookmarks: Boolean = false) : CoreEvent
+    /** The core's 本地收藏 (bookmarks) or 红果追剧 changed: library shelves re-read them. */
+    @Serializable data class HistoryUpdated(val bookmarks: Boolean = false, val hongguo: Boolean = false) : CoreEvent
     @Serializable data class Toast(val message: String, val level: ToastLevel = ToastLevel.INFO) : CoreEvent
     /** The payload is the [DownloadItem] itself. */
     data class DownloadUpdated(val download: DownloadItem) : CoreEvent

@@ -2050,6 +2050,7 @@ class AppViewModel internal constructor(
             is CoreEvent.DownloadUpdated -> downloads.onUpdated(event.download)
             is CoreEvent.HistoryUpdated -> {
                 if (event.bookmarks) refreshBookmarks()
+                if (event.hongguo) invalidateMode(Mode.HONGGUO)
                 libraryRev++
             }
             is CoreEvent.Unknown -> Unit

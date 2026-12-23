@@ -117,6 +117,9 @@ type File struct {
 type HistorySync struct {
 	Items     []hub.Item `json:"items"`
 	Bookmarks []hub.Item `json:"bookmarks,omitempty"`
+	// Hongguo is the client's 红果追剧 file (hongguo-history.json entries) in
+	// and the server's merged one out. omitempty keeps older peers compatible.
+	Hongguo json.RawMessage `json:"hongguo,omitempty"`
 }
 
 type YTBgChallenge struct {
