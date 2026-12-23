@@ -115,7 +115,7 @@ internal enum class LibraryShelfGroup(val shelves: List<LibraryShelfSpec>) {
             LibraryShelfSpec(Mode.HONGGUO, "track", "红果 · 我的追剧", PhoneCardStyle.DRAMA_POSTER),
             LibraryShelfSpec(Mode.BILI, "mine", "B 站 · 我的收藏", PhoneCardStyle.LANDSCAPE, setOf("fav", "collections")),
             LibraryShelfSpec(Mode.RENREN, "mine", "人人视频 · 追剧", PhoneCardStyle.DRAMA_POSTER, setOf("favorites")),
-            LibraryShelfSpec(Mode.DONGPIAN, "mine", "懂片帝 · 我的收藏", PhoneCardStyle.DRAMA_POSTER),
+            LibraryShelfSpec(Mode.DONGPIAN, "mine", "懂片帝 · 我的收藏", PhoneCardStyle.DRAMA_POSTER, setOf("favorites")),
         ),
     ),
     BOOKSHELF(
