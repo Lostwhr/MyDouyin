@@ -63,11 +63,11 @@ func (w *ttWeb) open(u string) error {
 	if w.a == nil || w.a.win == nil {
 		return errors.New("窗口还没打开")
 	}
-	pageOpts, err := w.a.overseas.pageOptions()
+	pageOpts, err := w.a.hostApp().overseas.pageOptions()
 	if err != nil {
 		return err
 	}
-	v, err := w.a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(w.a.win, mygo.WebViewOptions{
 		URL:  u,
 		Page: pageOpts,
 	})
@@ -323,6 +323,23 @@ func (w *ttWeb) finishDialog(view *mygo.WebView, done func()) {
 // openTikTokLogin opens the TikTok login page inside the WebView and saves
 // cookies once a session cookie appears.
 func (a *app) openTikTokLogin() {
+	if a.host != nil {
+		a.host.showMain()
+		a.host.openTikTokLogin()
+		return
+	}
+	if a.win != nil {
+		a.post(func() {
+			if !a.quitting {
+				a.openTikTokLoginPage()
+			}
+		})
+		return
+	}
+	a.openTikTokLoginPage()
+}
+
+func (a *app) openTikTokLoginPage() {
 	tt := a.ensureTikTokClient()
 	if tt == nil {
 		return

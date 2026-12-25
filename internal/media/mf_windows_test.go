@@ -5,6 +5,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image"
 	"io"
 	"net/http"
@@ -27,6 +28,7 @@ func (endedWindowsPlayer) Err() error  { return nil }
 func (endedWindowsPlayer) Ended() bool { return true }
 
 func TestWindowsLiveFrameEnded(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		vod, loop bool
 		want      error
@@ -45,6 +47,7 @@ func TestWindowsLiveFrameEnded(t *testing.T) {
 // A large fast-start index must not turn a preloaded Douyin clip into a
 // muxed MF player, which stops delivering pictures on boost and release.
 func TestWindowsBoostAfterPreload(t *testing.T) {
+	t.Parallel()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg required to generate a fast-start MP4")
@@ -113,6 +116,45 @@ func TestWindowsMFOpenAndDecodeSilentMP4(t *testing.T) {
 	}
 }
 
+// The decoder's NV12 (#1419) turns into the pixels Media Foundation's own
+// RGB32 has.
+func TestWindowsDecoderColors(t *testing.T) {
+	path, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := func(rgb bool) *image.RGBA {
+		v, err := f.Video()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Close()
+		runInMTA(func() {
+			if err = v.openLocked(); err == nil && rgb {
+				err = setVideoOutput(v.reader, &mfVideoFormatRGB32)
+				v.nv12 = false
+				v.refreshFormatLocked()
+			}
+		})
+		if err != nil || v.nv12 == rgb {
+			t.Fatalf("RGB32 %v: NV12 %v, %v", rgb, v.nv12, err)
+		}
+		frame, err := v.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame.Image.(*image.RGBA)
+	}
+	got, want := first(false), first(true)
+	if got.Bounds() != want.Bounds() || !bytes.Equal(got.Pix, want.Pix) {
+		t.Fatalf("the colors differ, %v and %v", got.Bounds(), want.Bounds())
+	}
+}
+
 func TestWindowsSourceReaderPlaybackSeeksAndCleansUp(t *testing.T) {
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
@@ -148,6 +190,7 @@ func TestWindowsSourceReaderPlaybackSeeksAndCleansUp(t *testing.T) {
 // Media Foundation can dispatch a close from inside a player call (#177).
 // Its Source Reader file must outlive that call, including any final seek.
 func TestWindowsSourceReaderCloseDuringPlayerCall(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../testdata/silent.mp4")
 	if err != nil {
 		t.Fatal(err)
@@ -278,6 +321,7 @@ func (p shutdownProbe) Close() {
 }
 
 func TestWindowsReaderLeavesCOMBeforeShutdownNotification(t *testing.T) {
+	t.Parallel()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	probe := shutdownProbe{apartment: make(chan uint32, 2)}
@@ -500,6 +544,7 @@ func within(t *testing.T, what string, fn func()) {
 // A frame the engine draws inside a call, as the picture-in-picture view
 // does, gets its answers (#177).
 func TestWindowsLiveAnswersAFrameDrawnInsideAnEngineCall(t *testing.T) {
+	t.Parallel()
 	l, dec := reenteringLive(t)
 	frames := 0
 	dec.frame = func() {
@@ -524,6 +569,7 @@ func TestWindowsLiveAnswersAFrameDrawnInsideAnEngineCall(t *testing.T) {
 // A frame drawn inside an engine call may close the Live, as leaving the
 // video does: the player stays open until the call on it returns.
 func TestWindowsLiveClosedInsideAnEngineCallClosesAfterIt(t *testing.T) {
+	t.Parallel()
 	l, dec := reenteringLive(t)
 	vp := l.Player()
 	vp.Play() // a player plays until it ends, which Close makes it
@@ -592,6 +638,7 @@ func (f *trackingSplitSource) setPlayhead(t time.Duration) { f.playhead = t }
 // Position follows audio, restoring returns audio's exact position without
 // pausing audio during seek settle, and non-looping end reports EOF.
 func TestSplitAudioParkedLoopAndRestoreSync(t *testing.T) {
+	t.Parallel()
 	l, _ := reenteringLive(t)
 	l.paused = false
 	l.loop = true
@@ -666,6 +713,7 @@ func TestSplitAudioParkedLoopAndRestoreSync(t *testing.T) {
 // back to 0 (which would look like a loop and skip the video prematurely).
 // When the audio already reached the end before parking, it loops back to 0.
 func TestSplitAudioParkedMidVideoDoesNotJumpToZero(t *testing.T) {
+	t.Parallel()
 	l, _ := reenteringLive(t)
 	l.paused = false
 	l.loop = true
@@ -710,6 +758,7 @@ func TestSplitAudioParkedMidVideoDoesNotJumpToZero(t *testing.T) {
 // completion, and reports Ended() == true and Frame() == io.EOF with no UI
 // frame ever rendered.
 func TestSplitAudioNewlyOpenedUnseenPlaysAndEnds(t *testing.T) {
+	t.Parallel()
 	l, _ := reenteringLive(t)
 	l.loop = false
 
@@ -745,6 +794,7 @@ func TestSplitAudioNewlyOpenedUnseenPlaysAndEnds(t *testing.T) {
 // blocking behind an active Read, and Live.Seek updates the split playhead and
 // pauses non-parked DASH/HLS split audio immediately.
 func TestSplitDecoderCanSeekBufferedAndLiveSeekUpdatesPlayhead(t *testing.T) {
+	t.Parallel()
 	d := &splitDecoder{
 		dec:     &AudioDecoder{},
 		histAt:  2 * sampleRate,
@@ -786,4 +836,90 @@ func TestSplitDecoderCanSeekBufferedAndLiveSeekUpdatesPlayhead(t *testing.T) {
 	if ap.Playing() {
 		t.Fatal("Live.Seek did not pause non-parked split audio")
 	}
+}
+
+// #1381: MyGo holds a video that is muted still where Windows' animation
+// effects are off, as it would a moving background. One the user plays
+// without sound must play all the same.
+func TestWindowsMutedVideoPlaysWithAnimationsOff(t *testing.T) {
+	isolatePlayback(t)
+	l, err := OpenVideo(t.Context(), "../../testdata/silent.mp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	view := ui.NewTesterWith(func(c *ui.Context) { ui.Video(c, l.Player()).Fill() }, 64, 64,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, TextScale: 1}})
+	l.SetVolume(0.5)
+	l.SetMuted(true)
+	l.Play()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && l.Position() < 200*time.Millisecond; time.Sleep(10 * time.Millisecond) {
+		l.Sync()
+		view.Frame()
+	}
+	if at := l.Position(); at < 200*time.Millisecond {
+		t.Fatalf("the muted video stands at %v", at)
+	}
+	if v := l.Player().Volume(); v != 0 {
+		t.Fatalf("the muted video plays at volume %v", v)
+	}
+	l.SetMuted(false)
+	if v := l.Player().Volume(); v == 0 {
+		t.Fatal("no sound after unmuting")
+	}
+}
+
+// SoftwareDecode plays an MP4 past the 512 MiB a downloaded one may have, as
+// it streams, and seeks in it; what is no MP4 still plays in Media Engine
+// (#1441).
+func TestWindowsSoftwareDecodeStreams(t *testing.T) {
+	isolatePlayback(t)
+	data, err := os.ReadFile("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(data)) + sourceReaderMaxFile + 1
+	head := []byte{0, 0, 0, 1, 'f', 'r', 'e', 'e', 0, 0, 0, 0, 0, 0, 0, 0} // a 64-bit box to the end
+	binary.BigEndian.PutUint64(head[8:], uint64(size-int64(len(data))))
+	file := io.NewSectionReader(sparseTail{append(data, head...)}, 0, size)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "clip.mp4", time.Time{}, io.NewSectionReader(file, 0, size))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	t.Setenv("TMP", dir)
+	l, err := OpenVideoWithOptions(t.Context(), srv.URL+"/clip.mp4", StreamOptions{SoftwareDecode: true, SplitMP4Audio: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if !l.UsedSourceReader() {
+		t.Fatal("Media Engine plays it")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("it was downloaded: %v", entries)
+	}
+	p := l.SourcePlayer()
+	tt := ui.NewTester(func(c *ui.Context) { p.Draw(c).Fill() }, 16, 16)
+	seek := 1250 * time.Millisecond
+	l.Seek(seek)
+	l.Sync()
+	tt.Frame()
+	for end := time.Now().Add(5 * time.Second); p.PictureCount() < 2 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if pos := l.Position(); p.PictureCount() != 2 || pos != seek || p.Err() != nil {
+		t.Fatalf("sought to %v, %d pictures, %v", pos, p.PictureCount(), p.Err())
+	}
+}
+
+// sparseTail reads as b and zeros past it.
+type sparseTail struct{ b []byte }
+
+func (s sparseTail) ReadAt(p []byte, off int64) (int, error) {
+	clear(p)
+	if off < int64(len(s.b)) {
+		copy(p, s.b[off:])
+	}
+	return len(p), nil
 }

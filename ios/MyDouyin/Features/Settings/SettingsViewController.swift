@@ -365,7 +365,7 @@ final class SettingsViewController: UIViewController {
     private func presentVideoScalePicker(from indexPath: IndexPath) {
         let sheet = UIAlertController(
             title: "短视频画面缩放",
-            message: "调整抖音与 TikTok 竖屏视频的默认填充方式",
+            message: "调整抖音与 TikTok 视频的默认填充方式。铺满裁剪只用于竖屏视频，横屏视频仍完整显示",
             preferredStyle: .actionSheet
         )
         for option in VideoScaleOption.allCases {
@@ -528,7 +528,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
     }
 
     private var configurablePluginModes: [ModeID] {
-        (ModeRegistry.shared.installedPlugins ?? []).filter(\.supportsPluginSettings)
+        (ModeRegistry.shared.installedPlugins ?? []).filter(\.hasSettingsPage)
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -553,7 +553,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 for: indexPath
             ) as! SettingsValueCell
             cell.configure(
-                symbol: file == .liveFollows ? "dot.radiowaves.left.and.right" : "play.square.stack",
+                symbol: file == .liveFollows ? "dot.radiowaves.left.and.right" : compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play"),
                 badgeColor: Theme.accent(for: file == .liveFollows ? .live : .hongguo),
                 title: "\(file.title)导入导出",
                 value: "与桌面端互通",
@@ -655,7 +655,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                     for: indexPath
                 ) as! SettingsValueCell
                 cell.configure(
-                    symbol: "gauge.with.needle",
+                    symbol: compatSymbol("gauge.with.needle", fallback: "speedometer"),
                     badgeColor: SettingsPalette.cobalt,
                     title: "默认播放倍速",
                     value: formattedSpeed(store.settings.defaultSpeed),

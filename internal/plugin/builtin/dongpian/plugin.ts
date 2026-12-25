@@ -1,3 +1,5 @@
+import { DanmakuWork, normalizeDanmuSource, sourceDanmaku } from "./danmu.ts";
+
 declare const host: {
   config(): { baseUrl: string; proxyUrl: string; direct: boolean; hevcAudioProbe?: boolean };
   hmacSHA256Hex(secret: string, message: string): string;
@@ -217,7 +219,10 @@ const DEAD_PROVIDER_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_DANMAKU_COLOR = 0xffffff;
 const MAX_DANMAKU_WINDOWS = 64;
 const DANMAKU_FETCH_CONCURRENCY = 3;
+const DANMAKU_STALL_MS = 8000;
+const DANMAKU_TRIES = 8;
 const LEGACY_HOST_DANMAKU_CAP = 38000;
+const KV_DANMU_SOURCE = "danmu_source";
 const TS_PACKET_SIZE = 188;
 const LEGACY_TS_SYNC_PEEK = 8192;
 const EXTENDED_TS_SYNC_PEEK = 65536;
@@ -605,11 +610,12 @@ function wireToCatalogCard(w: any): CatalogCard {
 
 export async function homeFeed(cursor: string): Promise<HomeFeed> {
   const params = new URLSearchParams();
+  const cur = trimStr(cursor);
   params.set("scope", "public");
-  params.set("mode", "preview");
+  // "preview" is always the first page, whatever the cursor.
+  params.set("mode", cur ? "page" : "preview");
   params.set("sections", "6");
   params.set("cards", "12");
-  const cur = trimStr(cursor);
   if (cur) {
     params.set("cursor", cur);
   }
@@ -1982,10 +1988,10 @@ function parseSingleDanmaku(raw: any, timebaseMs = false): DanmakuItem | null {
       const pm = Number.parseInt(parts[1].trim(), 10);
       if (Number.isFinite(pm)) mode = normalizeDanmakuMode(pm);
     }
-    if (parts.length >= 4) {
-      const pc = Number.parseInt(parts[3].trim(), 10);
-      if (Number.isFinite(pc) && pc >= 0) color = pc & 0xffffff;
-    }
+    // Bilibili has a font size before the color, 弹弹play does not.
+    const sized = parts.length >= 4 && /^\s*(12|16|18|25|36|45|64)\s*$/.test(parts[2]);
+    const pc = Number.parseInt(parts[sized ? 3 : 2] ?? "", 10);
+    if (Number.isFinite(pc) && pc >= 0) color = pc & 0xffffff;
   }
 
   if (typeof raw.timeMs === "number" && Number.isFinite(raw.timeMs)) {
@@ -2071,6 +2077,42 @@ function parseDanmakuPayload(
   return { items, windowURLs, timebaseMs };
 }
 
+// readText is a danmaku file's text. It fails once nothing has come for
+// DANMAKU_STALL_MS, however long the whole takes: a slow line is no stalled one.
+// It has a connection of its own: where a proxy stalls connections, files that
+// share one all stop with it, and a retry too.
+async function readText(url: string): Promise<{ resp: Response; text: string }> {
+  const ctl = new AbortController();
+  const orStall = <T>(step: Promise<T>): Promise<T> =>
+    Promise.race([
+      step,
+      new Promise<never>((_, reject) => {
+        AbortSignal.timeout(DANMAKU_STALL_MS).addEventListener("abort", () => reject(new Error("弹幕下载停滞")));
+      }),
+    ]);
+  try {
+    const resp = await orStall(
+      fetch(url, {
+        method: "GET",
+        headers: { "User-Agent": DEFAULT_USER_AGENT, Accept: "application/json", Connection: "close" },
+        signal: ctl.signal,
+      }),
+    );
+    if (!resp.body) return { resp, text: await resp.text() };
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    for (;;) {
+      const part = await orStall(reader.read());
+      if (part.done) return { resp, text: text + decoder.decode() };
+      text += decoder.decode(part.value, { stream: true });
+    }
+  } catch (err) {
+    ctl.abort();
+    throw err;
+  }
+}
+
 async function fetchDanmakuJSON(rawURL: string): Promise<{ data: any; resolvedURL: string }> {
   const base = currentBaseURL();
   const baseU = new URL(base);
@@ -2079,14 +2121,7 @@ async function fetchDanmakuJSON(rawURL: string): Promise<{ data: any; resolvedUR
     const data = await doSignedJSON<any>("GET", u.pathname + u.search);
     return { data, resolvedURL: u.toString() };
   }
-  const resp = await fetch(u.toString(), {
-    method: "GET",
-    headers: {
-      "User-Agent": DEFAULT_USER_AGENT,
-      Accept: "application/json",
-    },
-  });
-  const text = await resp.text();
+  const { resp, text } = await readText(u.toString());
   if (!resp.ok) {
     throw parseAPIError(resp.status, text);
   }
@@ -2097,13 +2132,90 @@ async function fetchDanmakuJSON(rawURL: string): Promise<{ data: any; resolvedUR
   };
 }
 
+// retryDanmakuJSON fetches a danmaku file again when the way to it stalls, as
+// a proxy's does at random: waited out, one stalled file took the rest of the
+// episode's danmaku with it.
+async function retryDanmakuJSON(rawURL: string): Promise<{ data: any; resolvedURL: string }> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetchDanmakuJSON(rawURL);
+    } catch (err) {
+      if (attempt >= DANMAKU_TRIES || /HTTP 4\d\d/.test(String(err))) throw err;
+      await sleepMs(200 * attempt);
+    }
+  }
+}
+
+// danmakuSink hands danmaku to the host as they come. A host before batches
+// gets them as the hook's result, as far as it can decode them.
+function danmakuSink(emitBatch?: (batch: DanmakuItem[]) => boolean | void) {
+  const kept: DanmakuItem[] = [];
+  let count = 0;
+  return {
+    push(batch: DanmakuItem[]): number {
+      count += batch.length;
+      if (batch.length === 0 || emitBatch?.(batch) === true) return count;
+      const room = emitBatch ? LEGACY_HOST_DANMAKU_CAP - kept.length : batch.length;
+      for (let i = 0; i < batch.length && i < room; i++) kept.push(batch[i]);
+      return count;
+    },
+    result(): DanmakuItem[] {
+      return kept.sort((a, b) => a.time_ms - b.time_ms);
+    },
+  };
+}
+
+export function settingsSchema() {
+  return {
+    title: "懂片帝设置",
+    sections: [
+      {
+        id: "danmaku",
+        title: "弹幕",
+        fields: [
+          {
+            key: "danmu_api",
+            kind: "text",
+            label: "第三方弹幕源（可选）",
+            description:
+              "填 danmu_api 服务地址（有 TOKEN 的一起填上），会按片名和集数匹配弹幕。也可以填 XML 或 JSON 弹幕文件的直链，它对正在看的每一集都生效，换片前记得清空。留空或没匹配到时用懂片帝自带弹幕。",
+            placeholder: "http://192.168.1.10:9321/TOKEN",
+            value: trimStr(host.kvGet(KV_DANMU_SOURCE)),
+            action_id: "set_danmu_api",
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function callAction(actionID: string, payload: Record<string, string>) {
+  if (actionID !== "set_danmu_api") {
+    throw new Error("不支持的设置项");
+  }
+  const source = normalizeDanmuSource(firstNonEmpty(payload?.value, payload?.danmu_api));
+  host.kvSet(KV_DANMU_SOURCE, source || null);
+  return {
+    message: source ? "已保存，下次播放时优先用这个弹幕源" : "已恢复为懂片帝自带弹幕",
+    reload: true, // drops the danmaku the app has cached
+    schema: settingsSchema(),
+  };
+}
+
 export async function danmaku(
   episodeID: string,
   emitBatch?: (batch: DanmakuItem[]) => boolean | void,
+  work?: DanmakuWork,
 ): Promise<DanmakuItem[]> {
   const epID = trimStr(episodeID);
   if (!epID) {
     throw new Error("dongpian: empty episode id");
+  }
+  const source = trimStr(host.kvGet(KV_DANMU_SOURCE));
+  if (source) {
+    const sink = danmakuSink(emitBatch);
+    await sourceDanmaku(source, work || {}, (data) => sink.push(parseDanmakuPayload(data, source).items));
+    if (sink.push([]) > 0) return sink.result();
   }
   const src = await doSignedJSON<any>(
     "GET",
@@ -2113,103 +2225,29 @@ export async function danmaku(
   if (trimStr(src?.status).toLowerCase() !== "ready" || !manifestURL) {
     return [];
   }
-  const { data, resolvedURL } = await fetchDanmakuJSON(manifestURL);
+  const { data, resolvedURL } = await retryDanmakuJSON(manifestURL);
   const parsed = parseDanmakuPayload(data, resolvedURL);
-  let items = parsed.items;
+  const sink = danmakuSink(emitBatch);
+  sink.push(parsed.items);
+  if (parsed.items.length > 0) return sink.result();
 
-  if (items.length === 0 && parsed.windowURLs.length > 0) {
-    const windowURLs = parsed.windowURLs.slice(0, MAX_DANMAKU_WINDOWS);
-    const manifestMillis = parsed.timebaseMs;
-
-    if (emitBatch) {
-      const legacyReturn: DanmakuItem[] = [];
-      let hostAccumulates = false;
-      const pushBatch = (batch: DanmakuItem[]): void => {
-        if (batch.length === 0) return;
-        if (emitBatch(batch) === true) {
-          hostAccumulates = true;
-          legacyReturn.length = 0;
-          return;
-        }
-        if (!hostAccumulates && legacyReturn.length < LEGACY_HOST_DANMAKU_CAP) {
-          const room = LEGACY_HOST_DANMAKU_CAP - legacyReturn.length;
-          for (let i = 0; i < batch.length && i < room; i++) {
-            legacyReturn.push(batch[i]);
-          }
-        }
-      };
-
-      try {
-        const w0 = await fetchDanmakuJSON(windowURLs[0]);
-        const p0 = parseDanmakuPayload(w0.data, w0.resolvedURL, manifestMillis);
-        pushBatch(p0.items);
-      } catch {}
-      if (windowURLs.length > 1) {
-        let nextIdx = 1;
-        const workerCount = Math.min(DANMAKU_FETCH_CONCURRENCY, windowURLs.length - 1);
-        const workers: Array<Promise<void>> = [];
-        for (let w = 0; w < workerCount; w++) {
-          workers.push(
-            (async () => {
-              while (nextIdx < windowURLs.length) {
-                const idx = nextIdx++;
-                try {
-                  const wRes = await fetchDanmakuJSON(windowURLs[idx]);
-                  const wParsed = parseDanmakuPayload(wRes.data, wRes.resolvedURL, manifestMillis);
-                  pushBatch(wParsed.items);
-                } catch {}
-              }
-            })(),
-          );
-        }
-        await Promise.all(workers);
-      }
-      if (hostAccumulates || legacyReturn.length === 0) {
-        return [];
-      }
-      legacyReturn.sort((a, b) => a.time_ms - b.time_ms);
-      return legacyReturn;
-    }
-
-    const perWindow: DanmakuItem[][] = new Array(windowURLs.length);
-    for (let i = 0; i < windowURLs.length; i++) {
-      perWindow[i] = [];
-    }
-    let nextIdx = 0;
-    const workerCount = Math.min(DANMAKU_FETCH_CONCURRENCY, windowURLs.length);
-    const workers: Array<Promise<void>> = [];
-    for (let w = 0; w < workerCount; w++) {
-      workers.push(
-        (async () => {
-          while (nextIdx < windowURLs.length) {
-            const idx = nextIdx++;
-            try {
-              const wRes = await fetchDanmakuJSON(windowURLs[idx]);
-              const wParsed = parseDanmakuPayload(wRes.data, wRes.resolvedURL, manifestMillis);
-              perWindow[idx] = wParsed.items;
-            } catch {}
-          }
-        })(),
-      );
-    }
-    await Promise.all(workers);
-
-    items = [];
-    for (let i = 0; i < perWindow.length; i++) {
-      if (perWindow[i].length > 0) {
-        appendDanmakuItems(items, perWindow[i]);
-      }
-    }
-  } else if (emitBatch && items.length > 0) {
-    if (emitBatch(items) === true) {
-      return [];
-    }
-    if (items.length > LEGACY_HOST_DANMAKU_CAP) {
-      items = items.slice(0, LEGACY_HOST_DANMAKU_CAP);
-    }
-  }
-  items.sort((a, b) => a.time_ms - b.time_ms);
-  return items;
+  // The first window alone, so that the start of the episode has its danmaku
+  // soonest; then the others. One that fails for good leaves the rest.
+  const windowURLs = parsed.windowURLs.slice(0, MAX_DANMAKU_WINDOWS);
+  let nextIdx = 0;
+  const loadNext = async () => {
+    const url = windowURLs[nextIdx++];
+    try {
+      const w = await retryDanmakuJSON(url);
+      sink.push(parseDanmakuPayload(w.data, w.resolvedURL, parsed.timebaseMs).items);
+    } catch {}
+  };
+  if (windowURLs.length > 0) await loadNext();
+  const worker = async () => {
+    while (nextIdx < windowURLs.length) await loadNext();
+  };
+  await Promise.all(Array.from({ length: DANMAKU_FETCH_CONCURRENCY }, worker));
+  return sink.result();
 }
 
 function hasActiveSessionCookie(): boolean {

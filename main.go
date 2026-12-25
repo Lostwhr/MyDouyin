@@ -22,8 +22,11 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Printf("douyin: fatal: %v", err)
 		showStartupError(formatStartupError(err, app.LogFile()))
-		os.Exit(1)
+		log.Print("douyin: exit process-ending")
+		exit(1)
 	}
+	log.Print("douyin: exit process-ending")
+	exit(0)
 }
 
 func formatStartupError(err error, logPath string) string {

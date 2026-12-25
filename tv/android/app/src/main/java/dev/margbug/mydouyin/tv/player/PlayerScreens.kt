@@ -336,9 +336,12 @@ internal fun danmakuLanes(heightPx: Float, lineHeightPx: Float, maxLines: Int): 
     return if (maxLines > 0) minOf(fit, maxLines) else fit
 }
 
+/** Danmaku text at 字号 100%: one size for every phone and tablet player, so 字号 means the same in each (#1500). */
+internal fun danmakuBaseSp(isTv: Boolean): Float = if (isTv) 22f else 14.5f
+
 /**
  * Canvas danmaku in the top [TvSettings.danmakuArea] of the video; only draw invalidates per frame.
- * [baseSp] is the TV's 22 sp unless a phone passes its compact size; [paused] holds the bullets still.
+ * [paused] holds the bullets still.
  */
 @Composable
 fun DanmakuLayer(
@@ -346,7 +349,6 @@ fun DanmakuLayer(
     settings: TvSettings,
     live: Boolean,
     modifier: Modifier = Modifier,
-    baseSp: Float = 22f,
     paused: Boolean = false,
 ) {
     if (!settings.danmakuEnabled) return
@@ -373,7 +375,7 @@ fun DanmakuLayer(
             bullets = pb.danmaku.tick(pos, held)
         }
     }
-    val baseSp = baseSp * settings.danmakuFontScale
+    val baseSp = danmakuBaseSp(LocalIsTv.current) * settings.danmakuFontScale
     val opacity = settings.danmakuOpacity
     // Each bullet is laid out once while it is on screen; frames only move it.
     val layouts = remember(baseSp, opacity, LocalDensity.current) { HashMap<Bullet, TextLayoutResult>() }
@@ -606,7 +608,11 @@ fun LongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                 if (audio == null) {
                     PlayerSurface(pb, Modifier.align(Alignment.Center).size(fittedVideoSize(maxWidth, maxHeight, pb.videoAspect)))
                 } else {
-                    AudioPlayerStage(audio, vm.settings.oledPureBlack, Modifier.fillMaxSize())
+                    val station = vm.currentPlayerCard()?.takeIf { session?.source?.id == "radio" }
+                    AudioPlayerStage(audio, vm.settings.oledPureBlack, Modifier.fillMaxSize()) {
+                        // The stage has no buttons to focus, so it names the key that reaches 本地收藏 (#1403).
+                        if (station != null) KeyHint("菜单", vm.bookmarkLabel(station), onClick = vm::togglePlayerBookmark)
+                    }
                 }
                 if (showFloatingDanmaku && !pb.biliAudioOnly) {
                     DanmakuLayer(pb, vm.settings, state.live, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV))
@@ -793,10 +799,12 @@ internal fun audioStageInfo(
     )
 }
 
+internal const val TV_AUDIO_STAGE_TAG = "tv_audio_stage"
+
 @Composable
-private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modifier: Modifier = Modifier) {
+private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modifier: Modifier = Modifier, hint: @Composable () -> Unit = {}) {
     val coral = Color(0xFFF86442)
-    BoxWithConstraints(modifier.background(Color(0xFF0A0706))) {
+    BoxWithConstraints(modifier.testTag(TV_AUDIO_STAGE_TAG).background(Color(0xFF0A0706))) {
         if (!oledPureBlack && info.coverUrl.isNotEmpty()) {
             Cover(info.coverUrl, Modifier.fillMaxSize().blur(56.dp), alpha = 0.28f)
         }
@@ -858,6 +866,7 @@ private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modif
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    hint()
                 }
             }
         } else {
@@ -1294,9 +1303,14 @@ private fun BottomDrawer(
     val effectiveAudioTracks = if (s.audioTracks.size > 1) s.audioTracks else pb.embeddedAudioTracks
     val bookmark = vm.currentPlayerCard()?.takeIf { isTv }
     val tabs = drawerTabs(s, touch = !isTv, embeddedAudioTracks = pb.embeddedAudioTracks, canBookmark = bookmark != null)
-    var tab by rememberSaveable { mutableStateOf(initialTab ?: tabs.firstOrNull() ?: DrawerTab.SPEED) }
+    // A station's menu opens on 本地收藏: saving it is most of what the menu is for (#1403).
+    val opensOnBookmark = bookmark != null && s.source.id == "radio"
+    var tab by rememberSaveable {
+        mutableStateOf(initialTab ?: DrawerTab.INTERACT.takeIf { opensOnBookmark } ?: tabs.firstOrNull() ?: DrawerTab.SPEED)
+    }
     val activeTab = tab.takeIf { it in tabs } ?: tabs.firstOrNull() ?: DrawerTab.SPEED
     val first = remember { FocusRequester() }
+    val bookmarkFocus = remember { FocusRequester() }
     val currentEpisodeFocus = remember { FocusRequester() }
     val commentsFocus = remember { FocusRequester() }
     var episodeFocusTick by remember { mutableIntStateOf(0) }
@@ -1518,7 +1532,7 @@ private fun BottomDrawer(
                     }
                     DrawerTab.INTERACT -> {
                         if (bookmark != null) item {
-                            PillButton(vm.bookmarkLabel(bookmark), vm::togglePlayerBookmark, selected = vm.bookmarked(bookmark), leading = Glyph.Star)
+                            PillButton(vm.bookmarkLabel(bookmark), vm::togglePlayerBookmark, Modifier.focusRequester(bookmarkFocus), selected = vm.bookmarked(bookmark), leading = Glyph.Star)
                         }
                         if (s.actions.canLike) {
                             val likeText = when {
@@ -1574,7 +1588,7 @@ private fun BottomDrawer(
     if (isTv) LaunchedEffect(Unit) {
         if ((activeTab != DrawerTab.EPISODES && activeTab != DrawerTab.COLLECTION) || drawerEpisodes(s, activeTab).episodes.isEmpty()) {
             withFrameNanos { }
-            runCatching { first.requestFocus() }
+            runCatching { (if (opensOnBookmark) bookmarkFocus else first).requestFocus() }
         }
     }
 }
@@ -1933,15 +1947,15 @@ private fun ShortVideoStage(
         } else {
             TouchPlayerSurface(pb, mediaModifier(layout), layout.mode, keepContentOnReset = true)
         }
+        val subtitleInset = if (isTv) 56.dp else if (raisedSubtitles) 172.dp else 24.dp
         // A TV's feed lays its danmaku over the whole screen instead.
         if (!isTv) {
+            val captions = pb.cues != null && vm.settings.subtitlesEnabled
             DanmakuLayer(
                 pb, vm.settings, session?.isLive == true,
-                Modifier.align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                Modifier.align(Alignment.TopCenter).touchDanmakuArea(captionInset = subtitleInset.takeIf { captions }),
             )
         }
-        val subtitleInset = if (isTv) 56.dp else if (raisedSubtitles) 172.dp else 24.dp
         SubtitleLayer(
             pb, vm.settings,
             Modifier.align(Alignment.BottomCenter)

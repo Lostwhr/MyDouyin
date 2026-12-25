@@ -78,7 +78,7 @@ type fakeDPPlugin struct {
 	detailCalls  []string
 	resolveCalls []pluginResolveCall
 	aiCalls      []string
-	danmakuCalls []string
+	danmakuCalls []plugin.DanmakuRequest
 	imported     string
 	loggedOut    int
 	auth         plugin.AuthInfo
@@ -438,10 +438,10 @@ func (f *fakeDPPlugin) ResolvePlayable(_ context.Context, episodeToken, preferre
 	}, nil
 }
 
-func (f *fakeDPPlugin) Danmaku(_ context.Context, episodeID string) ([]plugin.DanmakuItem, error) {
+func (f *fakeDPPlugin) Danmaku(_ context.Context, req plugin.DanmakuRequest) ([]plugin.DanmakuItem, error) {
 	f.mu.Lock()
 	f.calls++
-	f.danmakuCalls = append(f.danmakuCalls, episodeID)
+	f.danmakuCalls = append(f.danmakuCalls, req)
 	f.mu.Unlock()
 	return []plugin.DanmakuItem{
 		{TimeMs: 1200, Text: "韩天尊名场面来了", Color: 0xFFFFFF, Mode: 1},
@@ -954,6 +954,7 @@ func TestPluginDongpianCatalogCalendarShortDramaAISearchAndAuth(t *testing.T) {
 }
 
 func TestPluginDongpianSkipIntroOutro(t *testing.T) {
+	t.Parallel()
 	env := newPluginTestEnv(t)
 	a, tt := env.a, env.tt
 	a.switchMode(pluginMode("dongpian"))
@@ -996,6 +997,39 @@ func TestPluginDongpianSkipIntroOutro(t *testing.T) {
 	}
 }
 
+func TestPluginDongpianContinueWatchingPages(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	env.a.switchMode(pluginMode("dongpian"))
+	env.wait(t, "home", func() bool { return env.a.activePlugin().homeLoaded })
+	p := env.a.activePlugin()
+	for i := 1; i <= 20; i++ {
+		title := fmt.Sprintf("动漫%02d", i)
+		p.hist.Put(plugin.HistoryEntry{VariantID: title, Title: title, UpdatedAt: time.Unix(int64(i), 0),
+			DurationSec: 60, PositionSec: 60, Watched: map[string]bool{"ep1": true}})
+	}
+	env.tt.Frame()
+	if !env.tt.HasText("动漫20") || env.tt.HasText("动漫01") {
+		t.Fatal("expected only the newest page")
+	}
+	for i := 0; i < 20 && !env.tt.HasText("动漫01"); i++ {
+		if err := env.tt.Click("下一页"); err != nil {
+			t.Fatal(err)
+		}
+		env.tt.Frame()
+	}
+	if !env.tt.HasText("动漫01") || env.tt.HasText("动漫20") {
+		t.Fatal("oldest completed work not on the last page")
+	}
+	if err := env.tt.Click("上一页"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if env.tt.HasText("动漫01") {
+		t.Fatal("still on the last page")
+	}
+}
+
 func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *testing.T) {
 	t.Parallel()
 	env := newPluginTestEnv(t)
@@ -1017,6 +1051,12 @@ func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *t
 	if len(pl.danmaku) != 2 || pl.stream.ProviderID != "bytevod-lv3" {
 		t.Fatalf("initial stream/danmaku mismatch: provider=%q dm=%d", pl.stream.ProviderID, len(pl.danmaku))
 	}
+	// A third-party danmaku source is searched by the work and episode (#1454).
+	env.dp.mu.Lock()
+	if got := env.dp.danmakuCalls[0]; got.Title != "凡人修仙传" || got.ContentKind != "anime" || got.EpisodeNumber != 1 || got.EpisodeID == "" {
+		t.Errorf("danmaku asked for as %+v", got)
+	}
+	env.dp.mu.Unlock()
 
 	env.lastVideo().setPos(42 * time.Second)
 	if err := env.tt.Click("专享4K-Y"); err != nil {
@@ -1046,7 +1086,7 @@ func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *t
 	env.a.pluginCheckpointFor(p, true)
 
 	saved, ok := p.hist.Get("av_fanren_s1")
-	if !ok || saved.EpisodeNum != 52 || int(saved.PositionSec) != 95 {
+	if !ok || saved.EpisodeNum != 52 || int(saved.PositionSec) != 95 || saved.Counts.Total != 65 {
 		t.Fatalf("HistoryStore entry = (%+v, %v), want ep 52 at 95s", saved, ok)
 	}
 
@@ -1408,6 +1448,7 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 }
 
 func TestPluginMarketTabOneClickPullAndUninstall(t *testing.T) {
+	t.Parallel()
 	t.Cleanup(func() { hub.UnregisterSource("cinehub") })
 
 	// Build an in-memory .mdp (zip) plugin package served over HTTP alongside a remote market index.
@@ -1548,6 +1589,7 @@ func waitPluginCond(t *testing.T, a *app, tt *ui.Tester, desc string, cond func(
 }
 
 func TestPluginPlayerForwardsMediaClientAndAutoFailsOverOnBrokenCDN(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var (
 		mu         sync.Mutex
@@ -1678,6 +1720,7 @@ func TestPluginLineActiveDisambiguationAndDirectSwitchDanmaku(t *testing.T) {
 }
 
 func TestPluginNativeHLSDurationProgressBarSeekAndHistory(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}

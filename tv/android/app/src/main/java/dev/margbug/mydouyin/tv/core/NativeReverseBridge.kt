@@ -3,6 +3,7 @@ package dev.margbug.mydouyin.tv.core
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -27,6 +28,7 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -302,6 +304,10 @@ class NativeReverseBridge internal constructor(
     // Touched on the main thread only, except [pending], which the JS interface thread also reads.
     @Volatile private var webView: WebView? = null
     private var verifiedLogin: WebView? = null
+    private val agreedLogin = AgreedLogin(context.getSharedPreferences("douyin-web-login", Context.MODE_PRIVATE))
+
+    /** Whether the user is signing in to Douyin now, so a new session in the WebViews may be another account's. */
+    internal var signingInToDouyin: () -> Boolean = { false }
     private var pageUrl: String? = null
     private var pageReady: CompletableDeferred<Unit>? = null
     private var appliedProxyUrl: String = ""
@@ -387,10 +393,16 @@ class NativeReverseBridge internal constructor(
      * rather than showing the one in use (#787). The core keeps that one, and seeds it again on the next call.
      */
     internal fun forgetDouyinWebLogin() {
+        agreedLogin.clear()
         discardDouyinLogin()
         if (pageUrl != null && WebLoginSite.DOUYIN.allowsNavigation(pageUrl.orEmpty().removePrefix("blank:"))) pageUrl = null
         if (pageUrl == VERIFIED_DOUYIN) pageUrl = null
         runCatching { clearDouyinCookies(CookieManager.getInstance()) }
+    }
+
+    /** Notes the session a web login hands the core: the page it came from may renew it before the core asks again (#1455). */
+    internal fun importingDouyinLogin(cookies: List<WebAuthCookie>) {
+        cookies.firstOrNull { it.name == "sessionid" }?.let { agreedLogin.agree(it.value) }
     }
 
     /**
@@ -424,7 +436,11 @@ class NativeReverseBridge internal constructor(
                 }
                 if (seeds.isNotEmpty() && !params.blank) {
                     val manager = CookieManager.getInstance()
-                    val changedLogin = withContext(Dispatchers.IO) { seedWebCookies(manager, params.url, seeds) }
+                    val signingIn = signingInToDouyin()
+                    val changedLogin = withContext(Dispatchers.IO) {
+                        val current = if (WebLoginSite.DOUYIN.ownsUrl(params.url)) agreedLogin.current(manager, seeds, signingIn) else seeds
+                        seedWebCookies(manager, params.url, current)
+                    }
                     if (changedLogin) {
                         pageUrl = null
                         if (WebLoginSite.DOUYIN.allowsNavigation(params.url)) discardDouyinLogin()
@@ -498,6 +514,10 @@ class NativeReverseBridge internal constructor(
                             pageReady = CompletableDeferred()
                         }
                         cancelPendingEvals(PageReloadedException())
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                        keepCodecsUnprobed(view, url)
                     }
 
                     override fun onPageFinished(view: WebView, finished: String?) {
@@ -637,7 +657,7 @@ class NativeReverseBridge internal constructor(
 }
 
 @Serializable
-internal class SeedCookie(
+internal data class SeedCookie(
     val name: String,
     val value: String,
     val domain: String = "",
@@ -648,6 +668,49 @@ internal class SeedCookie(
 )
 
 private val douyinWriteCookies = setOf("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "passport_csrf_token", "passport_csrf_token_default")
+
+/**
+ * The Douyin session cookies.json and the WebViews last agreed on, kept (as a digest) from run to run. When the two
+ * differ it tells which one moved: the core's, by an import or an account switch, which the WebViews take; or the
+ * WebViews', by the page renewing its login, which the core has yet to read back. Seeding the core's over a renewed
+ * one signed the user out of both, for good (#1455).
+ */
+internal class AgreedLogin(private val prefs: SharedPreferences) {
+    fun agree(session: String) {
+        val digest = digest(session)
+        if (prefs.getString(KEY, null) != digest) prefs.edit().putString(KEY, digest).apply()
+    }
+
+    fun clear() = prefs.edit().remove(KEY).apply()
+
+    /** [seeds] with the login the WebViews renewed in place of the one it replaced, or [seeds] as they are. */
+    fun current(manager: CookieManager, seeds: List<SeedCookie>, signingIn: Boolean): List<SeedCookie> {
+        val saved = seeds.firstOrNull { it.name == "sessionid" }?.value ?: return seeds
+        if (signingIn) {
+            clear()
+            return seeds
+        }
+        val held = manager.getCookie(WebLoginSite.DOUYIN.cookieUrl).orEmpty().split(';').associate { part ->
+            part.substringBefore('=').trim() to part.substringAfter('=', "").trim()
+        }
+        val renewed = held["sessionid"].orEmpty()
+        if (renewed.isEmpty() || renewed == saved || prefs.getString(KEY, null) != digest(saved)) {
+            agree(saved)
+            return seeds
+        }
+        return seeds.mapNotNull { cookie ->
+            if (cookie.name !in douyinWriteCookies) return@mapNotNull cookie
+            held[cookie.name]?.takeIf { it.isNotEmpty() }?.let { cookie.copy(value = it, expires = 0) }
+        }
+    }
+
+    private fun digest(session: String) =
+        MessageDigest.getInstance("SHA-256").digest(session.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        const val KEY = "session"
+    }
+}
 
 /** Douyin's origins whose cookies hold its login: the site, its write host, the live rooms, and the login and creator pages. */
 private val douyinCookieOrigins = listOf(
@@ -739,6 +802,33 @@ internal fun shouldBlockHiddenLiveMedia(pageUrl: String?, requestUrl: String?): 
     if (host.startsWith("pull-")) return true
     val path = parsed.encodedPath.lowercase()
     return path.endsWith(".flv") || path.endsWith(".m3u8") || path.endsWith(".ts") || path.endsWith(".m4s")
+}
+
+/** The first Chrome that looks a codec up in the system's list rather than make a decoder of it ([keepCodecsUnprobed]). */
+private const val CODEC_LIST_CHROME = 77
+
+/**
+ * Answers the DRM query as a browser with no Widevine does. The function stays, since Douyin's signing
+ * (bdms, webmssdk) reads whether the browser has it.
+ */
+internal const val NO_DRM_QUERY =
+    "(function(){var p=window.Navigator&&Navigator.prototype;if(!p||!p.requestMediaKeySystemAccess)return;" +
+        "p.requestMediaKeySystemAccess=function requestMediaKeySystemAccess(){return Promise.reject(" +
+        "new DOMException('Unsupported keySystem or supportedConfigurations.','NotSupportedError'))}})()"
+
+/**
+ * Keeps the Douyin page [view] just went to from having the app make video decoders. Its account script
+ * (uc-secure-tool-detect) asks navigator.requestMediaKeySystemAccess for Widevine some 5 s in. An old WebView
+ * answers by making and releasing a decoder of each codec in the app's own process (MediaCodecUtil.canDecode), and
+ * a TCL TV's libmedia_jni crashed there, the app with it (#1565).
+ *
+ * Call it from doUpdateVisitedHistory: in onPageStarted Chrome 66 still runs scripts in the page before.
+ */
+internal fun keepCodecsUnprobed(view: WebView, url: String?) {
+    if (url == null || !WebLoginSite.DOUYIN.allowsNavigation(url)) return
+    val system = runCatching { WebSettings.getDefaultUserAgent(view.context) }.getOrDefault("")
+    val chrome = NativeReverseBridge.chromeMajor(system) ?: NativeReverseBridge.webViewPackageChromeMajor(view.context)
+    if (chrome != null && chrome < CODEC_LIST_CHROME) view.evaluateJavascript(NO_DRM_QUERY, null)
 }
 
 /**

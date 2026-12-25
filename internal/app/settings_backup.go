@@ -73,6 +73,8 @@ func (s *settings) keepLocal(from settings) {
 	s.Mode = from.Mode
 	s.HGSignerToken = from.HGSignerToken
 	s.HGSourceReader = from.HGSourceReader
+	s.HGOneEngine = from.HGOneEngine
+	s.PluginSoftDecode = from.PluginSoftDecode
 	s.FQSidecarURL = from.FQSidecarURL
 	s.FQSidecarAllowRemote = from.FQSidecarAllowRemote
 	s.FQSidecarChapterPath = from.FQSidecarChapterPath
@@ -81,6 +83,8 @@ func (s *settings) keepLocal(from settings) {
 	s.ProxyURL = from.ProxyURL
 	s.Companion = from.Companion
 	s.CompanionMode = from.CompanionMode
+	s.TaskMgrName = from.TaskMgrName
+	s.TaskMgrBranchName = from.TaskMgrBranchName
 	var cfg, local aisub.Config
 	if s.AISub != nil {
 		cfg = *s.AISub
@@ -691,17 +695,7 @@ func (a *app) restorePluginHistoryBackup(id string, payload []byte) error {
 			return err
 		}
 	}
-	for _, e := range incoming {
-		vid := strings.TrimSpace(e.VariantID)
-		if vid == "" {
-			continue
-		}
-		if cur, ok := st.Get(vid); ok && cur.UpdatedAt.After(e.UpdatedAt) {
-			continue
-		}
-		st.Put(e)
-	}
-	return st.Flush()
+	return st.Restore(incoming)
 }
 
 func (a *app) pluginSessionBackupPayload(id string) ([]byte, error) {

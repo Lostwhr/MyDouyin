@@ -301,8 +301,8 @@ func TestEmbyPluginSettingsEndpointsAndEvents(t *testing.T) {
 	}
 
 	// 2. Non-configurable mode returns 501 unsupported.
-	wantUnsupported(t, c, http.MethodGet, "/api/v1/modes/dongpian/settings", nil)
-	wantUnsupported(t, c, http.MethodPost, "/api/v1/modes/dongpian/settings/action", PluginSettingActionRequest{ActionID: "save"})
+	wantUnsupported(t, c, http.MethodGet, "/api/v1/modes/weread/settings", nil)
+	wantUnsupported(t, c, http.MethodPost, "/api/v1/modes/weread/settings/action", PluginSettingActionRequest{ActionID: "save"})
 
 	// 3. Auth reports CanImport=false when Capabilities excludes cookie_auth.
 	var authResp struct {
@@ -528,8 +528,8 @@ func TestImageConfiguredOriginZeroSSRF(t *testing.T) {
 	embyU, _ := url.Parse(embySrv.URL)
 	fake := &fakeEmbyInstance{
 		configuredOrigs: map[string]bool{
-			strings.ToLower(embyU.Scheme + "://" + embyU.Host): true,
-			"http://emby-external.example":                     true,
+			strings.ToLower(embyU.Scheme + "://" + embyU.Host):                                   true,
+			"http://emby-external.example":                                                       true,
 			"http://rebind-meta.example" + embySrv.URL[strings.LastIndexByte(embySrv.URL, ':'):]: true,
 		},
 	}
@@ -852,6 +852,7 @@ func TestEmbySubtitlesAudioTracksResumeAndPlayProgressLifecycle(t *testing.T) {
 }
 
 func TestConvertASSToVTTEdgeCases(t *testing.T) {
+	t.Parallel()
 	raw := `[Script Info]
 Title: Edge
 [V4+ Styles]

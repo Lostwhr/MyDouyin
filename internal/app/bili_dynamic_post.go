@@ -80,7 +80,7 @@ func (a *app) biliDynamicPostView(c *ui.Context, b *biliApp, page *biliPage) {
 			}
 			a.biliPostAuthor(c, b, v.Owner, when)
 			if topic := strings.Trim(p.Topic, "# "); topic != "" {
-				ui.Text(c, rawStr("#"+topic+"#")).FontSize(14).FontWeight(600).TextColor(pal.accent).Selectable()
+				ui.Text(c, rawStr("#"+topic+"#")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.accent).Selectable()
 			}
 		}
 		if len(state.body.Blocks) > 0 {
@@ -128,7 +128,7 @@ func (a *app) biliDynamicPostView(c *ui.Context, b *biliApp, page *biliPage) {
 		}
 		ui.Column(c.Key("post-comments")).Width(right).MinHeight(0).Radius(10).Background(pal.raised).Children(func() {
 			ui.Row(c).Height(42).PaddingX(16).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("评论")).FontSize(16).FontWeight(600).TextColor(pal.strong)
+				ui.Text(c, tl("评论")).FontSize(16).FontWeight(boldWeight(600)).TextColor(pal.strong)
 				ui.Spacer(c)
 				if v.Link != "" {
 					btn := ui.ButtonBase(c.Key("post-browser")).Height(28).Center().FocusRing(false).Label(tl("浏览器打开"))
@@ -169,8 +169,9 @@ func (a *app) biliArticleBlock(c *ui.Context, b *biliApp, body bili.PostBody, in
 			if bmp != nil {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain)
 			}
+			pictureFailed(c, b.img, "@read:"+body.Images[i], pal.muted)
 		})
-		if btn.Clicked() {
+		if btn.Clicked() && !retryPicture(b.img, "@read:"+body.Images[i]) {
 			a.biliViewPostImage(b, body.Images, i)
 		}
 		return
@@ -190,7 +191,7 @@ func (a *app) biliArticleBlock(c *ui.Context, b *biliApp, body bili.PostBody, in
 	paragraph := a.biliCommentRuns(c, b, bili.Comment{RPID: int64(index), Content: text.String(), Segments: segments}, onOff(block.Kind == "heading", float32(18), float32(15)), 0).LineHeight(1.65)
 	switch block.Kind {
 	case "heading":
-		paragraph.FontWeight(700).TextColor(pal.strong)
+		paragraph.FontWeight(boldWeight(700)).TextColor(pal.strong)
 	case "quote":
 		paragraph.Padding(12).Radius(6).Background(pal.well).TextColor(pal.muted)
 	}
@@ -210,7 +211,7 @@ func (a *app) biliPostVideo(c *ui.Context, b *biliApp, p *bili.DynamicPost) {
 				})
 			})
 		})
-		ui.Text(c, rawStr(title)).FontSize(15).FontWeight(600).TextColor(onOff(btn.Hovered(), pal.accent, pal.strong))
+		ui.Text(c, rawStr(title)).FontSize(15).FontWeight(boldWeight(600)).TextColor(onOff(btn.Hovered(), pal.accent, pal.strong))
 	})
 	if btn.Clicked() {
 		a.biliOpenVideo(bili.Video{BVID: p.OrigBVID, Title: title, Cover: p.OrigCover, Owner: p.OrigAuthor})
@@ -223,7 +224,7 @@ func (a *app) biliPostAuthor(c *ui.Context, b *biliApp, author bili.Author, when
 	btn.Children(func() {
 		a.biliAvatar(c, b, author.Avatar, name, 38)
 		ui.Column(c).Gap(3).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, rawStr(name)).FontSize(15).FontWeight(600).TextColor(onOff(btn.Hovered(), pal.accent, pal.strong)).SingleLine()
+			ui.Text(c, rawStr(name)).FontSize(15).FontWeight(boldWeight(600)).TextColor(onOff(btn.Hovered(), pal.accent, pal.strong)).SingleLine()
 			if when != "" {
 				ui.Text(c, tl(when)).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
@@ -236,7 +237,7 @@ func (a *app) biliPostAuthor(c *ui.Context, b *biliApp, author bili.Author, when
 
 func (a *app) biliPostText(c *ui.Context, b *biliApp, title, text string, segs []bili.CommentSegment) {
 	if title != "" {
-		ui.Text(c, rawStr(title)).FontSize(19).FontWeight(700).LineHeight(1.4).TextColor(pal.strong).Selectable()
+		ui.Text(c, rawStr(title)).FontSize(19).FontWeight(boldWeight(700)).LineHeight(1.4).TextColor(pal.strong).Selectable()
 	}
 	if text == "" || text == title {
 		return
@@ -330,8 +331,15 @@ func (a *app) biliPostPictures(c *ui.Context, b *biliApp, urls []string) {
 					u := urls[i]
 					ratio := float32(1)
 					var bmp *ui.Bitmap
+					var player *ui.VideoPlayer // a GIF's
+					key := "@read:" + u
 					if cols == 1 {
-						bmp = b.img.getReadable(u)
+						if bili.IsGIFURL(u) {
+							key = "@motion:@full:" + u
+							bmp, player = b.img.getFull(u)
+						} else {
+							bmp = b.img.getReadable(u)
+						}
 						if bmp != nil {
 							w, h := bmp.Size()
 							if w > 0 && h > 0 {
@@ -340,15 +348,22 @@ func (a *app) biliPostPictures(c *ui.Context, b *biliApp, urls []string) {
 						}
 					} else {
 						edge := biliPostThumbEdge(cols)
-						bmp = b.img.getSized(bili.ResizeImageURL(u, edge, edge), edge)
+						bmp, player = biliThumb(b, u, edge, edge)
+						key = bili.ThumbURL(u, edge, edge)
+						if bili.IsGIFURL(u) {
+							key = "@motion:" + key
+						}
 					}
 					btn := ui.ButtonBase(c.Key(i)).Grow(1).Basis(0).MinWidth(0).AspectRatio(ratio).Radius(7).Clip().Background(pal.well).FocusRing(false).Label(fmt.Sprintf("%s %d", tl("查看原图"), i+1))
 					btn.Children(func() {
-						if bmp != nil {
+						if player != nil {
+							ui.Video(c, player).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+						} else if bmp != nil {
 							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 						}
+						pictureFailed(c, b.img, key, pal.muted)
 					})
-					if btn.Clicked() {
+					if btn.Clicked() && !retryPicture(b.img, key) {
 						a.biliViewPostImage(b, urls, i)
 					}
 				}

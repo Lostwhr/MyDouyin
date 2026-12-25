@@ -183,6 +183,20 @@ class DouyinQualityPreference835Test {
         assertEquals("540P", activeQuality)
     }
 
+    /** #758: the other sites' defaults too, or the next video still plays as they were. */
+    @Test fun everyDefaultQualityDropsTheVideoAlreadyPrefetched() {
+        feed("dy-1", "dy-2")
+        waitFor { plays.any { it.id == "dy-2" } }
+        for (change in listOf<(TvSettings) -> TvSettings>(
+            { it.copy(youtubeQuality = 1080) }, { it.copy(hongguoResolution = 720) }, { it.copy(biliAudioQuality = "30280") },
+        )) {
+            val prefetched = plays.count { it.id == "dy-2" }
+            val dropped = closed.size
+            vm.updateSettings(change)
+            waitFor { closed.size > dropped && plays.count { it.id == "dy-2" } == prefetched + 1 }
+        }
+    }
+
     @Test fun aLiveQualityPickIsSavedButAnAutomaticDowngradeIsNot() {
         vm.play(PlayRequest(Mode.DOUYIN, "live:room1"), live = true)
         waitFor { vm.playback.session?.isLive == true }
@@ -209,8 +223,8 @@ class DouyinQualityPreference835Test {
         assertEquals("720P", activeQuality)
     }
 
-    /** #1030: the decoder's step-down is kept for the run without overwriting 最高画质 or going back to the split 1080P. */
-    @Test fun aDecoderStepDownNeitherOverwritesBestQualityNorLoopsBackTo1080p() {
+    /** #1546: the decoder's step-down is the video's alone: 最高画质 stays, for the next one too, and the split 1080P (#1030) does not come back. */
+    @Test fun aDecoderStepDownKeepsBestQualityForTheNextVideoAndDoesNotLoopBackTo1080p() {
         val format = MediaFormat.createVideoFormat(MimeTypes.VIDEO_H264, 64, 64).apply {
             setInteger("max-width", 1920)
             setInteger("max-height", 1920)
@@ -242,8 +256,12 @@ class DouyinQualityPreference835Test {
         repeat(2) { step ->
             vm.onKey(KeyInput(RemoteKey.DOWN))
             waitFor { vm.playback.session?.id == "dy-${step + 2}" }
-            assertEquals("720P", activeQuality)
+            assertEquals("1080P", activeQuality)
+            assertEquals("", plays.last { it.id == "dy-${step + 2}" }.quality)
         }
+        repeat(2) { vm.onKey(KeyInput(RemoteKey.UP)) }
+        waitFor { vm.playback.session?.id == "dy-1" }
+        assertEquals("720P", activeQuality)
         assertEquals("最高画质", vm.settings.preferredQuality)
         assertTrue(saved.none { it.preferredQuality == "720P" })
     }

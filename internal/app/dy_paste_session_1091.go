@@ -343,7 +343,7 @@ func (a *app) dyPasteForm(c *ui.Context, st *dyPasteSessionState, inLogin bool) 
 	}
 	ui.Column(c.Key("dy-paste-form")).FillWidth().Gap(12).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("Cookie 登录抖音")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("Cookie 登录抖音")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("dy-paste-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 				closeForm()
 			}
@@ -365,13 +365,14 @@ func (a *app) dyPasteForm(c *ui.Context, st *dyPasteSessionState, inLogin bool) 
 			})
 		}
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			if ui.Button(c.Key("dy-paste-clip"), tl("从剪贴板粘贴")).Disabled(st.busy).Clicked() {
-				if clip := strings.TrimSpace(dyPasteReadClipboardFn()); clip == "" {
+			paste := ui.Button(c.Key("dy-paste-clip"), tl("从剪贴板粘贴")).Disabled(st.busy)
+			a.pasteButton(paste, dyPasteReadClipboardFn, func(raw string) {
+				if clip := strings.TrimSpace(raw); clip == "" {
 					st.errText = "剪贴板里没有内容"
 				} else {
 					st.draft, st.errText = clip, ""
 				}
-			}
+			})
 			if inLogin && ui.Button(c.Key("dy-paste-back-qr"), tl("返回扫码")).Disabled(st.busy).Clicked() {
 				a.leaveDyPasteInLogin()
 			}

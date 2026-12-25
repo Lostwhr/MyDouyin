@@ -87,6 +87,7 @@ type scriptInstance struct {
 	loads        sync.Map     // cache key -> chan struct{}
 
 	legacyHostConfig bool
+	testMaxTimeout   time.Duration
 
 	poolMu    sync.Mutex
 	idle      []*runtimeWorker
@@ -152,6 +153,8 @@ func (s *scriptInstance) Reconfigure(cfg RuntimeConfig) error {
 	s.reconfigureKV(cfg.ProfileDir)
 	return nil
 }
+
+func (s *scriptInstance) networkChanged() { s.net.networkChanged() }
 
 func (s *scriptInstance) scrubSecrets(text string) string {
 	if s == nil {
@@ -505,6 +508,17 @@ func (s *scriptInstance) newWorker() (*runtimeWorker, error) {
 		w.close()
 		return nil, err
 	}
+	if capMs := s.testMaxTimeout.Milliseconds(); capMs > 0 {
+		patch, err := moejs.CompileScript("plugin_test_timeout_cap", fmt.Sprintf(`(() => { if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") { const orig = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (ms) => orig(Math.min(Number(ms) || 0, %d)); } })()`, capMs))
+		if err != nil {
+			w.close()
+			return nil, err
+		}
+		if _, err := rt.RunScript(patch); err != nil {
+			w.close()
+			return nil, err
+		}
+	}
 	rethrow, err := rt.RunScript(rethrowScript)
 	if err != nil {
 		w.close()
@@ -552,6 +566,9 @@ func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 				"baseUrl":  baseURL,
 				"proxyUrl": proxyURL,
 				"direct":   direct,
+			}
+			if ua := s.manifest.Network.UserAgent; ua != "" {
+				cfg["userAgent"] = ua
 			}
 			if !s.legacyHostConfig {
 				cfg["hevcAudioProbe"] = true
@@ -645,6 +662,9 @@ func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 				d = 0
 			} else if d > 5*time.Second {
 				d = 5 * time.Second
+			}
+			if s.testMaxTimeout > 0 && d > s.testMaxTimeout {
+				d = s.testMaxTimeout
 			}
 			t := time.NewTimer(d)
 			defer t.Stop()
@@ -1306,11 +1326,11 @@ func (s *scriptInstance) ResolvePlayable(ctx context.Context, episodeToken, pref
 	return cloneResolvedStream(out), nil
 }
 
-func (s *scriptInstance) Danmaku(ctx context.Context, episodeID string) ([]DanmakuItem, error) {
-	return s.DanmakuStream(ctx, episodeID, nil)
+func (s *scriptInstance) Danmaku(ctx context.Context, req DanmakuRequest) ([]DanmakuItem, error) {
+	return s.DanmakuStream(ctx, req, nil)
 }
 
-func (s *scriptInstance) DanmakuStream(ctx context.Context, episodeID string, onBatch func([]DanmakuItem)) ([]DanmakuItem, error) {
+func (s *scriptInstance) DanmakuStream(ctx context.Context, req DanmakuRequest, onBatch func([]DanmakuItem)) ([]DanmakuItem, error) {
 	if !s.compiled.hooks.danmaku.ok {
 		return []DanmakuItem{}, nil
 	}
@@ -1339,7 +1359,11 @@ func (s *scriptInstance) DanmakuStream(ctx context.Context, episodeID string, on
 			}
 			return moejs.Bool(true), nil
 		}))
-		return []moejs.Value{moejs.String(episodeID), emitFn}, nil
+		work, err := rt.FromGo(req)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{moejs.String(req.EpisodeID), emitFn, work}, nil
 	}, &out)
 	if err != nil {
 		if errors.Is(err, ErrUnsupported) {
@@ -1415,6 +1439,7 @@ func (s *scriptInstance) Comments(ctx context.Context, workID, cursor, rootComme
 		return []moejs.Value{
 			moejs.String(workID), moejs.String(cursor),
 			moejs.String(rootCommentID), moejs.String(replyCursor),
+			moejs.Bool(ctx.Value(avatarsLaterKey{}) != nil),
 		}, nil
 	}, &out)
 	if err != nil {
@@ -1453,6 +1478,11 @@ func (s *scriptInstance) UserProfile(ctx context.Context, userID string) (UserPr
 		return UserProfile{}, err
 	}
 	return cloneUserProfile(out), nil
+}
+
+// HasTranslate reports whether the compiled plugin exports a translate hook.
+func (s *scriptInstance) HasTranslate() bool {
+	return s != nil && s.compiled != nil && s.compiled.hooks.translate.ok
 }
 
 // Translate implements Translator when the plugin exports a translate hook.

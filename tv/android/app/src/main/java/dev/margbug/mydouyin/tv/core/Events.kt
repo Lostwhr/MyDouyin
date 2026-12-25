@@ -19,6 +19,8 @@ sealed interface CoreEvent {
     /** The core's 本地收藏 (bookmarks) or 红果追剧 changed: library shelves re-read them. */
     @Serializable data class HistoryUpdated(val bookmarks: Boolean = false, val hongguo: Boolean = false) : CoreEvent
     @Serializable data class Toast(val message: String, val level: ToastLevel = ToastLevel.INFO) : CoreEvent
+    /** The netdisk code the pending MyTV request waits to be scanned (#1411); an empty [image] takes it down. */
+    @Serializable data class TvboxQr(val image: String = "", val message: String = "") : CoreEvent
     /** The payload is the [DownloadItem] itself. */
     data class DownloadUpdated(val download: DownloadItem) : CoreEvent
     data class Unknown(val type: String) : CoreEvent
@@ -42,6 +44,7 @@ sealed interface CoreEvent {
                     "plugin.settings_updated" -> CoreJson.decodeFromJsonElement<PluginSettingsUpdated>(p)
                     "history.updated" -> CoreJson.decodeFromJsonElement<HistoryUpdated>(p)
                     "toast" -> CoreJson.decodeFromJsonElement<Toast>(p)
+                    "tvbox.qr" -> CoreJson.decodeFromJsonElement<TvboxQr>(p)
                     "download.updated" -> CoreJson.decodeFromJsonElement<DownloadItem>(p).let(::DownloadUpdated)
                     else -> Unknown(frame.type)
                 }

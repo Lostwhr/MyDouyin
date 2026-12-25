@@ -142,6 +142,7 @@ const (
 	actFQComments
 	actFQParaBubbles
 	actStealth
+	actPipThrough
 	actGlobalPlay
 	actFocusSearch
 	actPrev
@@ -233,7 +234,7 @@ var keyActions = [actCount]keyAction{
 	actVolumeDown: {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-a.volumeKeyDelta()) }},
 	actSpeedUp:    {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
 	actSpeedDown:  {"speedDown", scopePlayer, "减速", key1(ui.KeyBracketLeft), func(a *app, _ *slot) { a.nudgeSpeed(-1) }},
-	actSpeedReset: {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
+	actSpeedReset: {"speedReset", scopePlayer, "切换 1 倍速与上次倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
 
 	actLike: {"like", scopeDouyin, "点赞", key1(ui.KeyZ), func(a *app, s *slot) {
 		if s.v.Live == nil {
@@ -373,8 +374,10 @@ var keyActions = [actCount]keyAction{
 	actSplit:       {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 
 	// None by default: a key taken system wide is taken from every app.
+	// 小窗鼠标穿透 has one, taken only while 小窗 is open (#1523).
 	actBoss:       {"boss", scopeGlobal, "老板键", nil, nil},
-	actStealth:    {"stealth", scopeGlobal, "隐身模式", nil, nil},           // #370
+	actStealth:    {"stealth", scopeGlobal, "隐身模式", nil, nil}, // #370
+	actPipThrough: {"pipThrough", scopeGlobal, "小窗鼠标穿透", []keyCombo{{ui.Ctrl | ui.Alt, ui.KeyX}}, nil},
 	actGlobalPlay: {"globalPlay", scopeGlobal, "全局播放 / 暂停", nil, nil},   // #531
 	actGlobalMute: {"globalMute", scopeGlobal, "全局静音 / 取消静音", nil, nil}, // #981
 	// #981: the window's, wherever it is; none by default, so that it takes
@@ -485,7 +488,7 @@ var keyGroups = []struct {
 	{"窗口", nil, []keyActionID{
 		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
 		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
-		actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actGlobalPlay, actGlobalMute,
+		actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actPipThrough, actGlobalPlay, actGlobalMute,
 	}},
 	// ⌘1–9 are nine keys of one rule, and ⌘[ ⌘] are B 站's 返回 on macOS too:
 	// 页面后退 / 前进 take other keys for the same history.
@@ -504,6 +507,13 @@ var keyGroups = []struct {
 	}},
 	{"YouTube", []fixedKey{{refreshKeyName, "刷新首页、订阅、直播等当前列表或搜索结果"}}, nil},
 	{"番茄小说阅读", nil, []keyActionID{actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage, actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind, actFQComments, actFQParaBubbles}},
+	{"漫画阅读", []fixedKey{
+		{"F11", "全屏（「播放」里的全屏快捷键也可以）"},
+		{"Backspace", "回到漫画详情页"},
+		{"← / →", "向左 / 向右翻页"},
+		{"[ / ]", "上一话 / 下一话"},
+		{"滚轮", "单页、双页翻页"},
+	}, nil},
 	{"聚合直播", []fixedKey{
 		{"1 / 2 / 3 / 4", "独听对应画面（其他画面静音，再按恢复）"},
 		{"M", "当前选中画面静音 / 恢复声音"},
@@ -702,7 +712,7 @@ func resolveKeys(overrides map[string]string) keyBindings {
 		actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox,
 		actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload,
 		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
-		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
+		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset, actPipThrough,
 	} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured {
@@ -756,8 +766,10 @@ func (a *app) setKeyBindings(b keyBindings) {
 		overrides = nil
 	}
 	a.keys, a.keyOverrides = b, overrides
+	a.releasePipThroughKey() // first, for a key 交换 gives another of them
 	a.applyBossKey()
 	a.applyStealthKey()
+	a.applyPipThroughKey()
 }
 
 // keyOwners returns every action other than id (and skip) that k triggers
@@ -879,6 +891,8 @@ func (a *app) recordKey(ev ui.InputEvent) {
 		switch r.id {
 		case actStealth:
 			r.note = "隐身模式在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F24"
+		case actPipThrough:
+			r.note = "小窗鼠标穿透在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F24"
 		case actGlobalPlay:
 			r.note = "全局播放 / 暂停在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F24"
 		case actGlobalMute:
@@ -1065,7 +1079,7 @@ func (a *app) focusSearch(c *ui.Context, mode appMode) {
 		}
 		box = &p.searchBox
 	}
-	if a.theater || a.fullScreen() {
+	if a.enlarged() {
 		if mode == modeLive {
 			a.liveExitFullScreen()
 		} else {
@@ -1283,7 +1297,7 @@ func (a *app) seekBy() (seek func(time.Duration), canResume, finished bool) {
 
 // seekStart runs only where seekBy enables the seek keys. Hold-to-boost can
 // start before the stream loads, but a jump needs a player ready to seek.
-func (a *app) seekStart(c *ui.Context, pip bool) {
+func (a *app) seekStart() {
 	switch a.mode {
 	case modeDouyin, modeTikTok:
 		s := a.shownVideo()
@@ -1328,9 +1342,6 @@ func (a *app) seekStart(c *ui.Context, pip bool) {
 		a.pluginSeek(p, p.player, 0)
 	}
 	a.indicate("回到开头", "00:00")
-	if pip { // The minimized main stage cannot draw the indicator.
-		a.indicatorElsewhere(c)
-	}
 }
 
 // pipActs are the player's keys 小窗 takes as well as the seek keys (#371):
@@ -1618,7 +1629,7 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	for _, k := range a.bound(actSeekStart).combos {
 		c.OnShortcut(k.mods, k.key, func() {
 			if !c.ShortcutRepeated() {
-				a.seekStart(c, pip)
+				a.seekStart()
 			}
 		})
 	}
@@ -1704,7 +1715,7 @@ func (a *app) boostBadge(c *ui.Context) {
 	}
 	ui.Row(c.Key("boost")).Absolute().Top(top).Left(0).Right(0).Justify(ui.Center).PassThrough().ZIndex(20).Children(func() {
 		ui.Row(c).Height(height).PaddingX(pad).Radius(height / 2).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", a.boostRateValue()))).FontSize(font).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", a.boostRateValue()))).FontSize(font).FontWeight(boldWeight(600)).TextColor(white)
 		})
 	})
 }
@@ -1758,23 +1769,46 @@ func (a *app) nudgeSpeed(sign int) {
 	a.indicate("倍速", fmt.Sprintf("%gx", a.playSpeed()))
 }
 
-// resetSpeed plays at 1x again.
+func toggledSpeed(current, previous float64) float64 {
+	if current == 1 && previous > 0 {
+		return previous
+	}
+	return 1
+}
+
 func (a *app) resetSpeed() {
 	if a.noSpeed() {
 		return
 	}
-	a.keySpeed(1)
-	a.indicate("倍速", "1x")
+	a.keySpeed(toggledSpeed(a.playSpeed(), a.previousSpeeds[a.mode]))
+	a.indicate("倍速", fmt.Sprintf("%gx", a.playSpeed()))
 }
 
-const maxVolumeStep = 25
+const (
+	defaultVolumeStep = 5
+	maxVolumeStep     = 25
+)
 
-// volumeStepOf is a saved 音量步进 in percent within 1–25; 0 is the default 10.
+// volumeStepOf is a saved 音量步进 in percent within 1–25; 0 is the default 5.
 func volumeStepOf(pct int) int {
 	if pct == 0 {
-		return 10
+		return defaultVolumeStep
 	}
 	return min(maxVolumeStep, max(1, pct))
+}
+
+// volumeStepsRev is the settings.VolumeStepsRev written now: 1 since the
+// default step went from 10% to 5% (#1529).
+const volumeStepsRev = 1
+
+// savedVolumeStep is a step read from settings of revision rev. Those before
+// 1 had the default 10 written out whether or not it was chosen, so a 10 of
+// theirs is the default.
+func savedVolumeStep(pct, rev int) int {
+	if rev < 1 && pct == 10 {
+		return 0
+	}
+	return pct
 }
 
 // volumeStep is how far the volume keys turn the sound.
@@ -1830,10 +1864,9 @@ func (a *app) volumeKeys(c *ui.Context, arrows bool, nudge func(float64)) {
 	}
 }
 
-// Remove floating point drift at whole percentages without rounding away
-// the smaller deltas from a trackpad.
-func nudgedVolume(base, delta float64) float64 {
-	v := base + delta
+// cleanVolume removes floating point drift at whole percentages, a step's or
+// a slider's, without rounding away the smaller deltas from a trackpad.
+func cleanVolume(v float64) float64 {
 	if rounded := math.Round(v*100) / 100; math.Abs(v-rounded) < 1e-9 {
 		return rounded
 	}
@@ -1848,8 +1881,13 @@ func (a *app) nudgeVolume(d float64) {
 	if a.muted {
 		base = 0
 	}
-	a.setVolume(nudgedVolume(base, d), false)
-	a.indicate(onOff(a.globalMute, "音量（已全局静音）", "音量"), fmt.Sprintf("%d%%", int(math.Round(a.volume*100))))
+	a.setVolume(base+d, false)
+	a.indicator = a.volumeIndicator(a.volume)
+}
+
+// volumeIndicator says the volume v a nudge set, on the stage it was set for.
+func (a *app) volumeIndicator(v float64) indicator {
+	return indicator{label: onOff(a.globalMute, "音量（已全局静音）", "音量"), value: fmt.Sprintf("%d%%", int(math.Round(v*100))), fresh: true}
 }
 
 // indicatorFade is how long the stage's indicator takes to fade out.
@@ -1869,11 +1907,18 @@ func (a *app) indicate(label, value string) {
 	a.indicator = indicator{label: label, value: value, fresh: true}
 }
 
-// stageIndicator draws the indicator at the top left of the stage it is
-// called in, below the stage's top bar and the window's buttons, where it
-// keeps off the subject of the picture.
+// stageIndicator draws the main window's indicator on the stage it is called
+// in, unless 小窗 has the video, and the indicator with it (pipView).
 func (a *app) stageIndicator(c *ui.Context) {
-	in := &a.indicator
+	if !a.pipOn {
+		a.indicator.draw(c, a.stageIndicatorTop())
+	}
+}
+
+// draw shows the indicator at the top left of the stage it is called in, top
+// down it: below the stage's top bar and the window's buttons, where it keeps
+// off the subject of the picture.
+func (in *indicator) draw(c *ui.Context, top float32) {
 	if in.label == "" {
 		return
 	}
@@ -1888,26 +1933,25 @@ func (a *app) stageIndicator(c *ui.Context) {
 	}
 	c.AnimationFrame()
 	p *= p // ease in: slow to start fading, as Global Speed's
-	ui.Row(c.Key("stage-indicator")).Absolute().Top(a.stageIndicatorTop()).Left(20).PassThrough().ZIndex(20).Children(func() {
+	ui.Row(c.Key("stage-indicator")).Absolute().Top(top).Left(20).PassThrough().ZIndex(20).Children(func() {
 		// About the size of boostBadge's pill, so it says the value without
 		// taking the eye from the video.
 		ui.Row(c).AlignItems(ui.Baseline).Gap(6).PaddingY(6).PaddingX(14).Radius(100).
 			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)). // over a white picture, 4.8:1 for the label
 			Opacity(1-p).Scale(0.97+0.06*p, 0.97+0.06*p).TransformOrigin(0, 0.5).Children(func() {
 			if in.value == "" {
-				ui.Text(c, tl(in.label)).FontSize(13).FontWeight(600).TextColor(white)
+				ui.Text(c, tl(in.label)).FontSize(13).FontWeight(boldWeight(600)).TextColor(white)
 				return
 			}
 			ui.Text(c, tl(in.label)).FontSize(12).TextColor(white.Alpha(0.75))
-			ui.Text(c, tl(in.value)).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
+			ui.Text(c, tl(in.value)).FontSize(16).FontWeight(boldWeight(600)).FontFeatures(digitFeatures(c)).TextColor(white)
 		})
 	})
 }
 
-// indicatorElsewhere says a value a key set this frame in a toast where no
-// stage shows it, as over the covers of a grid. Run after the stages.
-func (a *app) indicatorElsewhere(c *ui.Context) {
-	in := &a.indicator
+// elsewhere says a value set this frame in a toast where no stage shows it,
+// as over the covers of a grid. Run after the window's stages.
+func (in *indicator) elsewhere(c *ui.Context) {
 	if in.fresh && !in.drawn {
 		c.AddToast(ui.Toast{ID: "indicator", Title: tl(strings.TrimSpace(in.label + " " + in.value))})
 		*in = indicator{}
@@ -1916,17 +1960,12 @@ func (a *app) indicatorElsewhere(c *ui.Context) {
 }
 
 // toggleTheater fills the window with the video (网页全屏), or not; out of
-// full screen either way. MyYouTube opens its next video as this left it
+// the full screen it took either way. MyYouTube opens its next video as this left it
 // (#130); Escape only leaves it.
 func (a *app) toggleTheater() {
-	if a.fullScreen() {
-		if a.win != nil {
-			a.win.SetFullScreen(false)
-		} else {
-			a.winFS = false
-		}
-	}
-	a.theater = !a.theater || a.fullScreen()
+	took := a.tookScreen
+	a.takeScreen(false)
+	a.theater = !a.theater || took && a.fullScreen()
 	if a.ytPlaying() {
 		a.ytTheater = a.theater
 	}

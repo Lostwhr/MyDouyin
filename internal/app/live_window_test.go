@@ -126,8 +126,13 @@ func TestLiveWindowIndependentPlaybackAndChat(t *testing.T) {
 	if !cell.pl.vp.(*fakeLiveVideoPlayer).isMuted() || second.cell.pl.vp.(*fakeLiveVideoPlayer).isMuted() {
 		t.Fatal("mute leaked across windows")
 	}
+	key(ui.KeyUp)
+	if cell.volume != .05 || cell.muted || !tt.HasText("音量") || !tt.HasText("5%") {
+		t.Fatalf("muted, then up: volume %g muted %v, texts %q", cell.volume, cell.muted, tt.Texts())
+	}
+	cell.volume = 1
 	key(ui.KeyDown)
-	if cell.volume != .9 || cell.muted || second.cell.volume != 1 || !a.ml.globalMuted {
+	if cell.volume != .95 || cell.muted || second.cell.volume != 1 || !a.ml.globalMuted {
 		t.Fatal("volume was not local to the window")
 	}
 	key(ui.KeyUp)
@@ -233,6 +238,7 @@ func TestLiveWindowIndependentPlaybackAndChat(t *testing.T) {
 }
 
 func TestLiveWindowFullGridAndDuplicateRoom(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	a := env.a
 	a.switchMode(modeLive)
@@ -308,6 +314,7 @@ func TestLiveWindowRoomMenusAndMinimumSize(t *testing.T) {
 }
 
 func TestLiveWindowSizeAndCascade(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	a := env.a
 	work := mygo.Rectangle{X: -1600, Y: 80, Width: 1600, Height: 900}

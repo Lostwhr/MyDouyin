@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -47,6 +48,57 @@ func toMediaDASH(ds *bili.DASHStream) *media.DASHSource {
 	return src
 }
 
+// biliPlayURL asks B 站 for a video's streams at a quality.
+type biliPlayURL func(ctx context.Context, qn int) (bili.Playback, error)
+
+// refresh is media.DASHSource.Refresh for cand: B 站's addresses now for the
+// same files, ranked by accelize as the first ones were (#1427).
+func (f biliPlayURL) refresh(cand *bili.DASHStream, accelize func(*media.DASHSource)) func(context.Context) (media.DASHAddresses, error) {
+	if f == nil {
+		return nil
+	}
+	return func(ctx context.Context) (media.DASHAddresses, error) {
+		pb, err := f(ctx, cand.Video.ID)
+		if err != nil {
+			return media.DASHAddresses{}, err
+		}
+		for _, ds := range append([]*bili.DASHStream{pb.DASH}, pb.FallbackDASH...) {
+			if ds == nil || !biliSameFile(ds.Video, cand.Video) {
+				continue
+			}
+			same := &bili.DASHStream{Video: ds.Video}
+			if cand.Audio != nil {
+				tracks := pb.AudioTracks
+				if ds.Audio != nil {
+					tracks = append([]bili.DASHMedia{*ds.Audio}, tracks...)
+				}
+				i := slices.IndexFunc(tracks, func(t bili.DASHMedia) bool { return biliSameFile(t, *cand.Audio) })
+				if i < 0 {
+					break
+				}
+				same.Audio = &tracks[i]
+			}
+			src := toMediaDASH(same)
+			if src == nil {
+				break
+			}
+			accelize(src)
+			got := media.DASHAddresses{Video: src.Video.URLs}
+			if src.Audio != nil {
+				got.Audio = src.Audio.URLs
+			}
+			return got, nil
+		}
+		return media.DASHAddresses{}, errors.New("bilibili no longer lists the same file")
+	}
+}
+
+// biliSameFile reports whether a and b, at whatever addresses, are one file:
+// the ranges of its index tell one encode from another.
+func biliSameFile(a, b bili.DASHMedia) bool {
+	return a.ID == b.ID && a.Codecs == b.Codecs && a.InitRange == b.InitRange && a.IndexRange == b.IndexRange
+}
+
 // --- Subtitles & Chapters (/x/player/wbi/v2) ---
 
 func (a *app) biliLoadPlayerInfo(bp *biliPlayer, cid int64) {
@@ -62,7 +114,7 @@ func (a *app) biliLoadPlayerInfo(bp *biliPlayer, cid int64) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		info, err := svc.PlayerInfo(ctx, bvid, cid)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) || bp.infoGen != gen {
 				return
 			}
@@ -168,7 +220,7 @@ func (a *app) biliSelectSubtitle(bp *biliPlayer, idx int) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		cues, err := svc.FetchSubtitle(ctx, track.URL)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) || bp.subGen != gen {
 				return
 			}
@@ -267,7 +319,7 @@ func (a *app) biliSubtitleOverlay(c *ui.Context, bp *biliPlayer, at time.Duratio
 		Justify(ui.Center).AlignItems(ui.End).PassThrough().ZIndex(18).Children(func() {
 		size := a.subtitleFont(stageH)
 		ui.Box(c).Padding(size*0.38, size*0.85).Radius(8).Background(ui.RGBA(0, 0, 0, 0.64)).PassThrough().Children(func() {
-			ui.Text(c, tl(text)).FontSize(size).FontWeight(600).TextColor(white).TextAlign(ui.Center).MaxLines(3).PassThrough()
+			ui.Text(c, tl(text)).FontSize(size).FontWeight(boldWeight(600)).TextColor(white).TextAlign(ui.Center).MaxLines(3).PassThrough()
 		})
 	})
 }
@@ -317,7 +369,7 @@ func (a *app) biliLoadRelations(bp *biliPlayer) {
 			go func() { defer wg.Done(); prof, perr = svc.SpaceProfile(ctx, mid) }()
 		}
 		wg.Wait()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) || bp.relGen != gen {
 				return
 			}
@@ -345,7 +397,7 @@ func (a *app) biliToggleLike(bp *biliPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		err := svc.LikeVideo(ctx, bvid, target)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) {
 				return
 			}
@@ -381,7 +433,7 @@ func (a *app) biliCoinVideo(bp *biliPlayer, count int) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		err := svc.CoinVideo(ctx, bvid, count, false)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) {
 				return
 			}
@@ -409,7 +461,7 @@ func (a *app) biliTripleVideo(bp *biliPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		rel, err := svc.TripleVideo(ctx, bvid)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) {
 				return
 			}
@@ -446,7 +498,7 @@ func (a *app) biliToggleFollow(bp *biliPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		err := svc.FollowAuthor(ctx, mid, target)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) {
 				return
 			}
@@ -484,7 +536,7 @@ func (a *app) biliOpenFavDialog(bp *biliPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		folders, err := svc.FavFolders(ctx, aid)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) || !bp.favOpen {
 				return
 			}
@@ -537,7 +589,7 @@ func (a *app) biliSaveFavFolders(bp *biliPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		err := svc.FavoriteVideo(ctx, aid, addIDs, delIDs)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) {
 				return
 			}
@@ -593,7 +645,7 @@ func followPill(c *ui.Context, key, label string, done, busy bool) bool {
 		btn.Background(onOff(btn.Hovered(), pal.accent.Alpha(0.9), pal.accent))
 	}
 	btn.Children(func() {
-		ui.Text(c, tl(label)).FontSize(11.5).FontWeight(600).
+		ui.Text(c, tl(label)).FontSize(11.5).FontWeight(boldWeight(600)).
 			TextColor(onOff(done, pal.muted, white)).SingleLine()
 	})
 	return btn.Clicked()
@@ -609,17 +661,14 @@ var (
 // biliWatchActionBar is what a viewer gives the video, as on bilibili.com:
 // like, coins and favorite as big icons with their counts, 一键三连 that does
 // all three in Bilibili's pink, then 稍后再看 and 分享 quieter at the end;
-// compact is the immersive side panel's smaller, wrapping version. An
+// compact is the immersive side panel's smaller version. Either wraps. An
 // episode of 番剧 / 影视 with no video of its own (no BV) has only 分享.
 func (a *app) biliWatchActionBar(c *ui.Context, bp *biliPlayer, compact bool) {
-	row := ui.Row(c.Key("bili-action-bar")).Gap(onOff(compact, float32(6), 4)).AlignItems(ui.Center)
-	if compact {
-		row.Wrap().FillWidth()
-	}
-	row.Children(func() {
+	ui.Row(c.Key("bili-action-bar")).Gap(onOff(compact, float32(6), 4)).AlignItems(ui.Center).Wrap().FillWidth().Children(func() {
 		if bp.pgc == nil || (bp.video.AID > 0 && strings.HasPrefix(bp.video.BVID, "BV")) {
 			a.biliVideoActions(c, bp, compact)
 		}
+		a.localBookmarkPillIn(c, "bili-local-fav", bp.hubItem(bp.currentPos()), 28, false, bp)
 		a.biliShareButton(c, bp, compact)
 		a.biliWatchDownloadButton(c, bp, compact)
 		if cover := bp.downloadCoverURL(); cover != "" && watchQuiet(c, "bili-act-cover", iconImage, "下载封面").Clicked() {
@@ -696,7 +745,7 @@ func (a *app) biliVideoActions(c *ui.Context, bp *biliPlayer, compact bool) {
 	}
 	triple.Children(func() {
 		ui.Icon(c, onOff(allDone, iconCheck, iconSpark)).Size(onOff(compact, float32(13), 15), onOff(compact, float32(13), 15)).TextColor(onOff(allDone, pal.accent, white))
-		ui.Text(c, tl(label)).FontSize(onOff(compact, float32(12), 13)).FontWeight(700).TextColor(onOff(allDone, pal.accent, white)).SingleLine()
+		ui.Text(c, tl(label)).FontSize(onOff(compact, float32(12), 13)).FontWeight(boldWeight(700)).TextColor(onOff(allDone, pal.accent, white)).SingleLine()
 	})
 	if triple.Clicked() && !allDone {
 		a.biliTripleVideo(bp)
@@ -798,7 +847,7 @@ func watchStatCompact(c *ui.Context, key string, icon *ui.SVG, word, count strin
 	hot := active || btn.Hovered()
 	btn.Children(func() {
 		ui.Icon(c, icon).Size(16, 16).TextColor(onOff(hot, pal.accent, pal.muted))
-		ui.Text(c, tl(count)).FontSize(12.5).FontWeight(onOff(active, 700, 600)).
+		ui.Text(c, tl(count)).FontSize(12.5).FontWeight(boldWeight(onOff(active, 700, 600))).
 			TextColor(onOff(hot, pal.accent, pal.text)).SingleLine()
 	})
 	return btn
@@ -832,7 +881,7 @@ func watchStat(c *ui.Context, key string, icon *ui.SVG, word, count string, acti
 	hot := active || btn.Hovered()
 	btn.Children(func() {
 		ui.Icon(c, icon).Size(24, 24).TextColor(onOff(hot, pal.accent, pal.muted))
-		ui.Text(c, tl(count)).FontSize(14).FontWeight(onOff(active, 700, 600)).
+		ui.Text(c, tl(count)).FontSize(14).FontWeight(boldWeight(onOff(active, 700, 600))).
 			TextColor(onOff(hot, pal.accent, pal.text)).SingleLine()
 	})
 	return btn
@@ -856,7 +905,7 @@ func (a *app) biliFavDialogFor(c *ui.Context, bp *biliPlayer) {
 			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
 			Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("添加到收藏夹"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("添加到收藏夹")).FontSize(15).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("添加到收藏夹")).FontSize(15).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("bili-fav-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				bp.favOpen = false
 			}
@@ -895,7 +944,7 @@ func (a *app) biliFavDialogFor(c *ui.Context, bp *biliPlayer) {
 								ui.Icon(c, iconCheck).Size(11, 11).TextColor(white)
 							}
 						})
-						ui.Text(c, tl(f.Title)).FontSize(13).FontWeight(onOff(sel, 600, 400)).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, tl(f.Title)).FontSize(13).FontWeight(boldWeight(onOff(sel, 600, 400))).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 						ui.Text(c, fmt.Sprintf("%d", f.Count)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					})
 					if row.Clicked() {
@@ -939,7 +988,7 @@ func (a *app) biliSendDanmaku(bp *biliPlayer) {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		dmid, err := svc.SendDanmaku(ctx, aid, cid, at, text, 0xFFFFFF, 1)
 		cancel()
-		a.post(func() {
+		a.postTab(b, func() {
 			if a.bili != b || !b.ownsPlayer(bp) {
 				return
 			}
@@ -970,7 +1019,7 @@ func (a *app) biliPostComment(bp biliCommentPanel) {
 		return
 	}
 	msg := strings.TrimSpace(bp.cmDraft)
-	if msg == "" || bp.comments.oid <= 0 {
+	if !bp.canPost() || bp.comments.oid <= 0 {
 		return
 	}
 	b := a.bili
@@ -981,14 +1030,18 @@ func (a *app) biliPostComment(bp biliCommentPanel) {
 		return
 	}
 	bp.comments.sending = true
+	bp.cmPicNote = ""
 	rootRPID, parentRPID := bp.cmReplyRoot, bp.cmReplyParent
 	f, svc := bp.comments, b.svc
+	pics := slices.Clone(bp.cmPics)
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout+time.Duration(len(pics))*biliPictureTimeout)
 		var cm bili.Comment
 		var err error
-		if kind == 1 {
+		if len(pics) > 0 {
+			cm, err = a.biliPostPictureComment(ctx, bp, svc, kind, oid, msg, pics)
+		} else if kind == 1 {
 			cm, err = svc.PostComment(ctx, oid, rootRPID, parentRPID, msg)
 		} else {
 			cm, err = dyn.PostCommentByType(ctx, kind, oid, rootRPID, parentRPID, msg)
@@ -999,45 +1052,37 @@ func (a *app) biliPostComment(bp biliCommentPanel) {
 				return
 			}
 			bp.comments.sending = false
+			bp.cmPicNote = ""
 			if err != nil {
+				if len(pics) > 0 {
+					bp.cmPicNote = err.Error()
+				}
 				a.biliNotify(bp.player, err.Error())
 				return
 			}
 			bp.cmDraft = ""
+			for _, p := range pics {
+				p.close()
+			}
+			bp.cmPics = nil
 			bp.cmReplyRoot = 0
 			bp.cmReplyParent = 0
 			bp.cmReplyToName = ""
+			f.total++
 			if rootRPID > 0 {
-				th := f.threads[rootRPID]
-				if th == nil {
-					th = &biliReplyThread{seen: map[int64]bool{}, page: 1}
-					f.threads[rootRPID] = th
-				}
-				th.open = true
-				th.loaded = true
-				th.appendUnique([]bili.Comment{cm})
-				for i := range f.items {
-					if f.items[i].RPID == rootRPID {
-						f.items[i].ReplyCount++
-						break
-					}
+				if th := f.addReply(rootRPID, parentRPID, cm); !th.loaded {
+					a.biliLoadReplies(f, rootRPID, th)
 				}
 			} else {
-				if cm.RPID > 0 {
-					if f.seen == nil {
-						f.seen = map[int64]bool{}
-					}
-					f.seen[cm.RPID] = true
-				}
-				f.items = append([]bili.Comment{cm}, f.items...)
-				f.total++
+				f.addOwn(cm)
 			}
 			a.biliNotify(bp.player, "评论已发布")
 		})
 	}()
 }
 
-func (a *app) biliToggleCommentLike(f *biliCommentFeed, rpid int64) {
+func (a *app) biliToggleCommentLike(bp biliCommentPanel, rpid int64) {
+	f := bp.comments
 	if !a.biliRequireLogin("登录后可点赞评论") || f == nil || f.oid <= 0 || rpid <= 0 {
 		return
 	}
@@ -1053,7 +1098,7 @@ func (a *app) biliToggleCommentLike(f *biliCommentFeed, rpid int64) {
 		return
 	}
 	target := !cm.Liked
-	biliSetLiked(cm, target)
+	f.setLiked(rpid, target)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
@@ -1072,15 +1117,16 @@ func (a *app) biliToggleCommentLike(f *biliCommentFeed, rpid int64) {
 				return
 			}
 			// Roll back optimistic toggle on failure.
-			if cm := f.find(rpid); cm != nil && cm.Liked == target {
-				biliSetLiked(cm, !target)
-			}
-			a.toast = err.Error()
+			f.setLiked(rpid, !target)
+			a.biliNotify(bp.player, err.Error())
 		})
 	}()
 }
 
 func biliSetLiked(cm *bili.Comment, liked bool) {
+	if cm.Liked == liked {
+		return
+	}
 	cm.Liked = liked
 	if liked {
 		cm.Likes++
@@ -1091,6 +1137,30 @@ func biliSetLiked(cm *bili.Comment, liked bool) {
 
 // --- Cloud Watch Progress Sync (/x/v2/history/report) ---
 
+// hubItem is what bp plays, at pos, as the timeline and 本地收藏 keep it.
+func (bp *biliPlayer) hubItem(pos time.Duration) hub.Item {
+	it := hub.Item{
+		Source: hub.Bili, ID: bp.video.BVID, Title: bp.video.Title,
+		Author: bp.video.Owner.Name, Cover: bp.video.Cover,
+		Duration: bp.duration(), Progress: pos,
+		Ref: bp.currentCID(), // the part, which picks up where it was left (#360)
+	}
+	if season := bp.pgcSeasonID; bp.pgc != nil || season > 0 {
+		// A Bangumi episode goes on as its season, as B站's own history has it.
+		if bp.pgc != nil && bp.pgc.SeasonID > 0 {
+			season = bp.pgc.SeasonID
+		}
+		it.ID, it.Author = "", "" // no season known yet: nothing to reopen
+		if season > 0 {
+			it.ID = biliSeasonID(season)
+		}
+		if ep, ok := bp.currentPGCEpisode(); ok {
+			it.Ref, it.Episode = ep.EPID, bp.pgcEpIdx+1
+		}
+	}
+	return it
+}
+
 func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) {
 	if bp == nil {
 		return
@@ -1100,26 +1170,7 @@ func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) 
 	// The cross-mode timeline keeps it whether or not Bilibili was told,
 	// throttled on per-frame ticks so playback doesn't lock or dirty the log 60x/s.
 	if bp.video.BVID != "" && pos > 0 {
-		it := hub.Item{
-			Source: hub.Bili, ID: bp.video.BVID, Title: bp.video.Title,
-			Author: bp.video.Owner.Name, Cover: bp.video.Cover,
-			Duration: bp.duration(), Progress: pos,
-			Ref: bp.currentCID(), // the part, which picks up where it was left (#360)
-		}
-		if season := bp.pgcSeasonID; bp.pgc != nil || season > 0 {
-			// A Bangumi episode goes on as its season, as B站's own history has it.
-			if bp.pgc != nil && bp.pgc.SeasonID > 0 {
-				season = bp.pgc.SeasonID
-			}
-			it.ID, it.Author = "", "" // no season known yet: nothing to reopen
-			if season > 0 {
-				it.ID = biliSeasonID(season)
-			}
-			if ep, ok := bp.currentPGCEpisode(); ok {
-				it.Ref, it.Episode = ep.EPID, bp.pgcEpIdx+1
-			}
-		}
-		if it.ID != "" {
+		if it := bp.hubItem(pos); it.ID != "" {
 			hubKey := fmt.Sprintf("%s:%d:%d", it.ID, it.Ref, it.Episode)
 			jump := sec - bp.lastHubSec
 			if jump < 0 {

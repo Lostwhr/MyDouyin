@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 // #1064: 影视剧集自动换线路 is on in a new settings.json and in one written
 // before it existed, and its off persists.
 func TestDramaAutoLineSettingDefaultsOnAndPersists(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fresh := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	fresh.loadSettings(filepath.Join(dir, "new.json"))
@@ -92,6 +94,8 @@ func newPluginLineRig(t *testing.T, autoOff bool, how func(url string) string) *
 			switch how(rawURL) {
 			case "fail":
 				return players{}, errors.New("media: simulated dead line")
+			case "external":
+				return players{}, fmt.Errorf("%w: MKV audio is 32-bit PCM", media.ErrNeedsExternalPlayer)
 			case "dark":
 				return players{vp: darkPluginVideo{newFakePluginClockVideo(20 * time.Minute)}}, nil
 			}
@@ -150,6 +154,7 @@ func (r *pluginLineRig) playing(url string) bool {
 }
 
 func TestPluginAutoLineMovesOnFromALineWithNoPicture(t *testing.T) {
+	t.Parallel()
 	r := newPluginLineRig(t, false, func(u string) string {
 		if strings.HasPrefix(u, dpPrimary) {
 			return "dark"
@@ -173,7 +178,34 @@ func TestPluginAutoLineMovesOnFromALineWithNoPicture(t *testing.T) {
 	}
 }
 
+// #1441: a server that transcodes takes longer than dramaLineWait to show
+// where it resumes. Moving on would have it start over for the next line.
+func TestPluginAutoLineWaitsForATranscode(t *testing.T) {
+	t.Parallel()
+	var opts []media.StreamOptions
+	r := newPluginLineRig(t, false, func(string) string { return "dark" })
+	r.settle("primary opened", func() bool { return r.pl().pl.vp != nil && !r.pl().loading })
+	open := r.a.openPluginStream
+	r.a.openPluginStream = func(ctx context.Context, u string, o media.StreamOptions, native bool) (players, error) {
+		opts = append(opts, o)
+		return open(ctx, u, o, native)
+	}
+	line := r.pl().lines[1]
+	line.Transcoded = true
+	r.a.pluginSelectLine(r.p, r.pl(), line)
+	r.settle("transcode opened", func() bool { return r.playing(dp4K) })
+	r.step(0)
+	r.step(3 * dramaLineWait)
+	if got := r.urls(); len(got) != 2 {
+		t.Fatalf("left the transcode before it could show: %q", got)
+	}
+	if len(opts) != 1 || !opts[0].OneReader {
+		t.Fatalf("opened with %+v, want one reader", opts)
+	}
+}
+
 func TestPluginAutoLineStopsOnceEveryLineFailed(t *testing.T) {
+	t.Parallel()
 	r := newPluginLineRig(t, false, func(string) string { return "fail" })
 	r.settle("every line failed", func() bool { return r.pl().errMsg != "" })
 	for range 3 {
@@ -190,6 +222,7 @@ func TestPluginAutoLineStopsOnceEveryLineFailed(t *testing.T) {
 }
 
 func TestPluginAutoLineStopsAfterOneRoundWithNoPicture(t *testing.T) {
+	t.Parallel()
 	r := newPluginLineRig(t, false, func(string) string { return "dark" })
 	r.settle("primary opened", func() bool { return r.pl().pl.vp != nil && !r.pl().loading })
 	for range 12 {
@@ -203,7 +236,49 @@ func TestPluginAutoLineStopsAfterOneRoundWithNoPicture(t *testing.T) {
 	}
 }
 
+// #1354: a round with a line only an external player can play ends on that,
+// not on "retry later", and hands that line over.
+func TestPluginAutoLineEndsOnTheLineForAnExternalPlayer(t *testing.T) {
+	for _, other := range []string{"fail", "dark"} {
+		t.Run(other, func(t *testing.T) {
+			r := newPluginLineRig(t, false, func(u string) string { return onOff(u == dp4K, "external", other) })
+			r.a.ext.players, r.a.ext.scanned = []tvbox.ExternalPlayer{{ID: "vlc", Name: "VLC"}}, true
+			handed := make(chan string, 1)
+			r.a.exposeStream = func(_ context.Context, src string, _ media.StreamOptions, _ bool) (string, func(), error) {
+				handed <- src
+				return src, func() {}, nil
+			}
+			r.a.launchExternalPlayer = func(tvbox.ExternalPlayer, string, string, map[string]string) error { return nil }
+			for deadline := time.Now().Add(5 * time.Second); (r.pl() == nil || r.pl().errMsg == "") && time.Now().Before(deadline); {
+				r.settle("line settled", func() bool { return !r.pl().loading })
+				r.step(0)
+				r.step(dramaLineWait)
+			}
+			msg := r.pl().errMsg
+			if !strings.Contains(msg, "声音格式是 32-bit PCM") || !strings.Contains(msg, "外部播放器") || strings.Contains(msg, "条线路都试过了") {
+				t.Fatalf("after %q: error %q", r.urls(), msg)
+			}
+			if en := english(msg); hasHan(en) {
+				t.Fatalf("English %q", en)
+			}
+			r.tt.Frame()
+			if err := r.tt.Click("用 VLC 打开"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case src := <-handed:
+				if src != dp4K {
+					t.Fatalf("handed over %q, want %q", src, dp4K)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("nothing handed over")
+			}
+		})
+	}
+}
+
 func TestPluginAutoLineOffKeepsTheLine(t *testing.T) {
+	t.Parallel()
 	r := newPluginLineRig(t, true, func(u string) string {
 		if strings.HasPrefix(u, dpPrimary) {
 			return "fail"
@@ -226,6 +301,7 @@ func TestPluginAutoLineOffKeepsTheLine(t *testing.T) {
 }
 
 func TestPluginAutoLineWaitStopsForPauseAndAPickedLine(t *testing.T) {
+	t.Parallel()
 	r := newPluginLineRig(t, false, func(u string) string {
 		if u == dp4K {
 			return "ok"
@@ -384,6 +460,7 @@ func TestTVAutoLineStopsAfterOneRoundAndOff(t *testing.T) {
 // 人人视频's lines are its main CDN and its backup: a main line with no
 // picture for 5 s moves to the backup once, and a dark backup stops there.
 func TestRRAutoLineMovesToTheBackupOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		off        bool

@@ -123,6 +123,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import dev.margbug.mydouyin.tv.LocalPipController
 import dev.margbug.mydouyin.tv.core.CoreClient
+import dev.margbug.mydouyin.tv.core.DanmakuItem
 import dev.margbug.mydouyin.tv.core.Detail
 import dev.margbug.mydouyin.tv.core.DownloadRequest
 import dev.margbug.mydouyin.tv.core.MediaCard
@@ -260,13 +261,17 @@ internal fun doubleTapSeekDelta(xFraction: Float, seeks: Boolean = true): Int = 
 
 internal enum class StagePan { SCRUB, BRIGHTNESS, VOLUME, VERTICAL, NONE }
 
-/** The first movement past slop decides: horizontal scrubs, vertical is brightness (left 40%), volume (right 40%) or the middle's swipe. */
-internal fun classifyStagePan(dx: Float, dy: Float, startXFraction: Float, live: Boolean): StagePan = when {
+/**
+ * The first movement past slop decides: horizontal scrubs, vertical is brightness (left 40%), volume (right 40%) or the
+ * middle's swipe, or in landscape what 横屏上下滑动 says (#1402).
+ */
+internal fun classifyStagePan(dx: Float, dy: Float, startXFraction: Float, live: Boolean, swipes: LandscapeSwipes = LandscapeSwipes()): StagePan = when {
     abs(dx) > abs(dy) * 1.15f -> if (live) StagePan.NONE else StagePan.SCRUB
-    else -> when (stageMeterAt(startXFraction)) {
-        MeterKind.BRIGHTNESS -> StagePan.BRIGHTNESS
-        MeterKind.VOLUME -> StagePan.VOLUME
-        null -> StagePan.VERTICAL
+    else -> when (swipes.resolve(longStripAt(startXFraction), sides = true)) {
+        LandscapeSwipe.BRIGHTNESS -> StagePan.BRIGHTNESS
+        LandscapeSwipe.VOLUME -> StagePan.VOLUME
+        LandscapeSwipe.NONE -> StagePan.NONE
+        LandscapeSwipe.STEP, LandscapeSwipe.DEFAULT -> StagePan.VERTICAL
     }
 }
 
@@ -294,7 +299,7 @@ private sealed interface LongSheet {
     data object Comments : LongSheet
 }
 
-private enum class SettingsSection { SPEED, SUBTITLES, DANMAKU }
+private enum class SettingsSection { SPEED, SUBTITLES, DANMAKU, SKIP }
 
 private data class ScrubState(val startMs: Long, val targetMs: Long, val durationMs: Long, val chapter: String?)
 
@@ -369,6 +374,8 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
         hud = true
         hudTick++
     }
+
+    LaunchedEffect(pb.switchingTo) { if (pb.switchingTo != null) pokeHud() }
 
     // Several live rooms at once (iOS LiveGridLayout).
     val gridSupported = state.live && !pb.biliAudioOnly && remember(context) { MultiLivePlayerPool.isSupported(context, isTv = false) }
@@ -453,6 +460,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
         share = share,
         openPicker = { sheet = LongSheet.Picker(it) },
         openSubtitles = { sheet = LongSheet.Settings(SettingsSection.SUBTITLES) },
+        openSkip = { sheet = LongSheet.Settings(SettingsSection.SKIP) },
         openChannels = if (vm.liveList != null) ({ sheet = LongSheet.Channels(addToGrid = false) }) else null,
         gridMode = pool.mode,
         setGridMode = if (gridSupported) ::setGrid else null,
@@ -588,12 +596,12 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                             radioStageInfo(session, card, cover, pb.isPlaying, pb.buffering),
                             LocalAccent.current, vm.settings.oledPureBlack, Modifier.matchParentSize(),
                         )
-                    } else StageCover(vm, session, card)
+                    } else pb.switchingTo.let { next -> StageCover(vm, session.takeIf { next == null }, next ?: card) }
                     if (!pb.biliAudioOnly) {
                         DanmakuLayer(
                             pb, vm.settings, state.live,
                             Modifier.align(Alignment.TopCenter).padding(top = if (fullscreen || sideBySide) 12.dp else 4.dp),
-                            baseSp = 14.5f, paused = !pb.isPlaying,
+                            paused = !pb.isPlaying,
                         )
                         SubtitleLayer(
                             pb, vm.settings,
@@ -607,6 +615,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                             pb = pb,
                             live = state.live,
                             fullscreen = fullscreen,
+                            swipes = vm.phoneOverlay.landscapeSwipes,
                             tapToPause = vm.settings.tapToPause,
                             doubleTapSeek = vm.settings.doubleTapSeek,
                             onTap = { action ->
@@ -803,7 +812,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                 LongSheet.More -> session?.let { MoreSheet(vm, it, card, grid, onOpen = { next -> sheet = next }) { sheet = null } }
                 is LongSheet.Picker -> session?.let { PhoneLongPickerSheet(vm, it, open.tab) { sheet = null } }
                 is LongSheet.Settings -> session?.let { SettingsSheet(vm, it, open.section) { sheet = null } }
-                is LongSheet.Channels -> ChannelsSheet(vm, open.addToGrid, onAddRoom = { pool.addRoom(it) }) { sheet = null }
+                is LongSheet.Channels -> ChannelsSheet(vm, pool, open.addToGrid) { sheet = null }
                 LongSheet.Comments -> comments?.let { PhoneCommentsSheet(it, core, vm::startVerification) { sheet = null } }
             }
         }
@@ -857,11 +866,19 @@ private fun StageStatus(vm: AppViewModel, pb: PlaybackController, live: Boolean,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PhoneText(error, style = PhoneTypography.caption, color = Color(0xFFFF6B6B))
-            if (live) PhoneText(
-                "重新连接", style = PhoneTypography.label, color = Color.White,
-                modifier = Modifier.clip(CircleShape).background(Color(0x33FFFFFF)).clickable(onClick = vm::reconnectLive).padding(horizontal = 14.dp, vertical = 6.dp),
-            )
+            val again = when {
+                pb.switchingTo != null -> "重试" to vm::retrySwitch
+                live -> "重新连接" to vm::reconnectLive
+                else -> null
+            }
+            again?.let { (label, onClick) ->
+                PhoneText(
+                    label, style = PhoneTypography.label, color = Color.White,
+                    modifier = Modifier.clip(CircleShape).background(Color(0x33FFFFFF)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
         }
+        pb.switchingTo != null -> StagePill("正在切换视频…", modifier)
         pb.buffering -> StagePill("缓冲中…", modifier)
         pb.biliAudioOnly -> StagePill("只听声音 · 恢复画面", modifier.clip(CircleShape).clickable(onClick = pb::toggleBiliAudioOnly))
     }
@@ -904,7 +921,7 @@ private fun ScrubPill(s: ScrubState, preview: SeekPreview?, frameWidth: Dp, modi
 
 /**
  * Every stage gesture of the iOS player: taps follow [longStageTap] (the 暂停手势 tap plays or pauses, a double
- * tap at either side seeks 10 s), a press held 300 ms plays 2×, a horizontal pan scrubs, the left and right edges' vertical
+ * tap at either side seeks 10 s, and live always pauses on a double tap), a press held 300 ms plays 2×, a horizontal pan scrubs, the left and right edges' vertical
  * pans set brightness and volume, and the middle's vertical swipe enters, leaves or closes.
  */
 @Composable
@@ -912,6 +929,7 @@ private fun BoxScope.StageGestureLayer(
     pb: PlaybackController,
     live: Boolean,
     fullscreen: Boolean,
+    swipes: LandscapeSwipes,
     tapToPause: TapToPause,
     doubleTapSeek: Boolean,
     onTap: (StageTap) -> Unit,
@@ -929,6 +947,7 @@ private fun BoxScope.StageGestureLayer(
     val tick by rememberUpdatedState(onTick)
     val press by rememberUpdatedState(onLongPress)
     val isFullscreen by rememberUpdatedState(fullscreen)
+    val landscapeSwipes by rememberUpdatedState(swipes)
     var ripple by remember { mutableStateOf<Pair<Int, Int>?>(null) } // (delta, serial)
     val meters = rememberStageMeters()
     val sessionId = pb.session?.sessionId
@@ -962,8 +981,8 @@ private fun BoxScope.StageGestureLayer(
                     }
                     2 -> {
                         val delta = if (live) 0 else doubleTapSeekDelta(xf, seeks)
-                        val single = longStageTap(double = false, mode, delta)
-                        val double = longStageTap(double = true, mode, delta)
+                        val single = longStageTap(double = false, mode, delta, live)
+                        val double = longStageTap(double = true, mode, delta, live)
                         if (double == StageTap.NONE) {
                             tap(single)
                             return@awaitEachGesture
@@ -985,7 +1004,11 @@ private fun BoxScope.StageGestureLayer(
                     else -> {
                         val first = moved ?: return@awaitEachGesture
                         val start = first.position - down.position
-                        when (classifyStagePan(start.x, start.y, xf, live || pb.session?.isLive != false)) {
+                        val pan = classifyStagePan(
+                            start.x, start.y, xf, live || pb.session?.isLive != false,
+                            if (isFullscreen && w > h) landscapeSwipes else LandscapeSwipes(),
+                        )
+                        when (pan) {
                             StagePan.SCRUB -> {
                                 val duration = pb.durationMs()
                                 if (duration <= 0) return@awaitEachGesture
@@ -1016,15 +1039,15 @@ private fun BoxScope.StageGestureLayer(
                                 }
                             }
                             StagePan.BRIGHTNESS, StagePan.VOLUME -> {
-                                val pan = meters.begin(if (xf < 0.5f) MeterKind.BRIGHTNESS else MeterKind.VOLUME, h)
-                                pan.move(start.y)
+                                val meter = meters.begin(if (pan == StagePan.BRIGHTNESS) MeterKind.BRIGHTNESS else MeterKind.VOLUME, h)
+                                meter.move(start.y)
                                 try {
                                     drag(first.id) {
-                                        pan.move(it.position.y - down.position.y)
+                                        meter.move(it.position.y - down.position.y)
                                         it.consume()
                                     }
                                 } finally {
-                                    pan.end()
+                                    meter.end()
                                 }
                             }
                             StagePan.VERTICAL -> {
@@ -1112,7 +1135,7 @@ private fun StageTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StageIconButton(PhoneIcons.ArrowLeft, if (fullscreen) "退出全屏" else "返回", onBack)
-        val title = session?.title ?: card?.title.orEmpty()
+        val title = vm.playback.switchingTo?.title ?: session?.title ?: card?.title.orEmpty()
         PhoneText(
             title, Modifier.weight(1f).padding(horizontal = 4.dp),
             style = PhoneTypography.label.copy(fontWeight = FontWeight.SemiBold, fontSize = if (fullscreen) 15.sp else 13.sp),
@@ -1563,17 +1586,10 @@ private fun DanmakuPill(vm: AppViewModel, onSettings: () -> Unit) {
     }
 }
 
-/** The live room's chat, newest at the bottom; it follows new lines unless scrolled up to read. */
 @Composable
 private fun LiveChat(vm: AppViewModel) {
     val tokens = MyDouyinColors.current
-    val accent = LocalAccent.current
     val items = vm.playback.liveChatItems
-    val list = rememberLazyListState()
-    LaunchedEffect(items.size) {
-        val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        if (items.isNotEmpty() && last >= list.layoutInfo.totalItemsCount - 3) list.animateScrollToItem(items.lastIndex)
-    }
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             PhoneText(
@@ -1583,7 +1599,26 @@ private fun LiveChat(vm: AppViewModel) {
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    LiveChatList(items)
+}
+
+/** The live room's chat, newest at the bottom; it follows new lines unless scrolled up to read. */
+@Composable
+internal fun LiveChatList(items: List<DanmakuItem>) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    val list = rememberLazyListState()
+    var followed by remember { mutableIntStateOf(0) } // the lines there when it last followed
+    LaunchedEffect(items) {
+        val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        val atEnd = last >= followed - 3
+        followed = items.size
+        if (atEnd) list.scrollToItem(items.lastIndex)
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("live_chat_list"), state = list,
+        contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         itemsIndexed(items) { _, item ->
             Row(
                 Modifier.clip(RoundedCornerShape(MyDouyinRadius.control)).background(tokens.surfaceElevated).padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1626,9 +1661,7 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, grid: 
             if (s.subtitles.isNotEmpty()) SubtitleSection(vm, s)
             if (s.danmaku.supported) DanmakuSection(vm)
             if (!s.isLive) SwitchRow("自动连播", "播完自动播放下一集", vm.settings.autoplayNext) { on -> vm.updateSettings { it.copy(autoplayNext = on) } }
-            if (s.skipIntroSec > 0 || s.skipOutroSec > 0) SwitchRow("跳过片头片尾", "片头 ${s.skipIntroSec}s · 片尾 ${s.skipOutroSec}s", vm.settings.skipIntroOutro) { on ->
-                vm.updateSettings { it.copy(skipIntroOutro = on) }
-            }
+            if (s.hasSkip || s.setsSkip) SkipSection(vm, s)
             SwitchRow("后台听视频", "锁屏或切到后台时继续播放声音", vm.playback.backgroundVideoAudio) { on ->
                 vm.playback.backgroundVideoAudio = on
                 vm.showToast(if (on) "已开启后台听视频（锁屏/切后台继续播放声音）" else "已关闭后台听视频")
@@ -1652,13 +1685,14 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, grid: 
 @Composable
 private fun SettingsSheet(vm: AppViewModel, s: PlaySession, section: SettingsSection, onDismiss: () -> Unit) {
     PhoneBottomSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             when (section) {
                 SettingsSection.SPEED -> SpeedSection(vm)
                 SettingsSection.SUBTITLES -> if (s.subtitles.isEmpty()) {
                     PhoneText("这个视频没有字幕", style = PhoneTypography.caption, color = MyDouyinColors.current.textSecondary)
                 } else SubtitleSection(vm, s)
                 SettingsSection.DANMAKU -> DanmakuSection(vm)
+                SettingsSection.SKIP -> SkipSection(vm, s)
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1678,6 +1712,31 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChang
             PhoneText(subtitle, style = PhoneTypography.meta, color = MyDouyinColors.current.textTertiary)
         }
         PhoneSwitch(checked, onChange)
+    }
+}
+
+/** 跳过片头片尾 and, for a MyTV title, how long they are: set by hand, kept for the whole title (#1542). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkipSection(vm: AppViewModel, s: PlaySession) {
+    val pb = vm.playback
+    SwitchRow("跳过片头片尾", skipSummary(s.skipIntroSec, s.skipOutroSec), vm.settings.skipIntroOutro) { on ->
+        vm.updateSettings { it.copy(skipIntroOutro = on) }
+    }
+    if (!s.setsSkip) return
+    for ((name, now, set) in listOf(
+        Triple("片头", s.skipIntroSec) { sec: Int -> vm.setSkip(sec, s.skipOutroSec) },
+        Triple("片尾", s.skipOutroSec) { sec: Int -> vm.setSkip(s.skipIntroSec, sec) },
+    )) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhoneChip("${name}不跳", now == 0, { set(0) })
+        listOf(30, 60, 90, 120).forEach { sec -> PhoneChip("$name ${sec}s", now == sec, { set(sec) }) }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhoneSecondaryButton("当前进度设为片头", { vm.setSkip((pb.positionMs() / 1000).toInt(), s.skipOutroSec) })
+        PhoneSecondaryButton("剩余时间设为片尾", {
+            val left = ((pb.durationMs() - pb.positionMs()) / 1000).toInt()
+            if (left > 0) vm.setSkip(s.skipIntroSec, left)
+        })
     }
 }
 
@@ -1723,14 +1782,14 @@ internal fun DanmakuSection(vm: AppViewModel) {
         }
     }
     row("密度", listOf(0.3f to "稀疏", 0.6f to "适中", 1f to "密集"), settings.danmakuDensity) { d -> vm.updateSettings { it.copy(danmakuDensity = d) } }
-    row("显示区域", listOf(0.25f to "1/4", 0.35f to "1/3", 0.5f to "半屏", 1f to "全屏"), settings.danmakuArea) { a -> vm.updateSettings { it.copy(danmakuArea = a) } }
+    row("显示区域", listOf(0.25f to "1/4", 0.35f to "1/3", 0.5f to "半屏", 0.75f to "3/4", 1f to "全屏"), settings.danmakuArea) { a -> vm.updateSettings { it.copy(danmakuArea = a) } }
     row("字号", listOf(0.8f to "小", 1f to "标准", 1.2f to "大"), settings.danmakuFontScale) { f -> vm.updateSettings { it.copy(danmakuFontScale = f) } }
     row("不透明度", listOf(0.5f to "50%", 0.85f to "85%", 1f to "100%"), settings.danmakuOpacity) { o -> vm.updateSettings { it.copy(danmakuOpacity = o) } }
 }
 
-/** Live channels: switches the main room, or with [addToGrid] adds one beside it. */
+/** Live channels: switches the room that is heard (#1508), or with [addToGrid] adds one beside the rest. */
 @Composable
-private fun ChannelsSheet(vm: AppViewModel, addToGrid: Boolean, onAddRoom: (MediaCard) -> Boolean, onDismiss: () -> Unit) {
+private fun ChannelsSheet(vm: AppViewModel, pool: MultiLivePlayerPool, addToGrid: Boolean, onDismiss: () -> Unit) {
     val tokens = MyDouyinColors.current
     val live = vm.liveList
     PhoneBottomSheet(onDismiss = onDismiss, detent = 0.65f) {
@@ -1740,7 +1799,12 @@ private fun ChannelsSheet(vm: AppViewModel, addToGrid: Boolean, onAddRoom: (Medi
             PhoneText("没有可切换的直播间", Modifier.padding(16.dp), style = PhoneTypography.caption, color = tokens.textSecondary)
             return@PhoneBottomSheet
         }
-        val currentId = vm.playback.session?.id
+        val main = vm.currentPlayerCard()
+        val grid = pool.mode != LiveGridMode.SINGLE
+        if (grid && !addToGrid) PhoneText(
+            "选中的频道会放进红框窗格（第 ${pool.activeIndex + 1} 格）", Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            style = PhoneTypography.meta, color = tokens.textTertiary,
+        )
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             var flat = 0
             live.groups.forEach { (group, cards) ->
@@ -1751,13 +1815,14 @@ private fun ChannelsSheet(vm: AppViewModel, addToGrid: Boolean, onAddRoom: (Medi
                 }
                 itemsIndexed(cards, key = { i, c -> "c:${offset + i}:${c.id}" }) { i, ch ->
                     val index = offset + i
-                    val current = ch.id == currentId
+                    val inMain = main != null && ch.source == main.source && ch.id == main.id
+                    val current = inMain || pool.shows(ch)
                     Row(
                         Modifier.fillMaxWidth().clickable(enabled = !(addToGrid && current)) {
                             if (addToGrid) {
-                                if (!onAddRoom(ch)) vm.showToast("这个直播间已在屏上或没有空位")
-                            } else if (!current) {
-                                vm.playLiveChannel(index)
+                                if (!pool.addRoom(ch)) vm.showToast("这个直播间已在屏上或没有空位")
+                            } else pool.pick(ch, main)?.let { next ->
+                                vm.playLiveChannel(live.flat.indexOfFirst { it.source == next.source && it.id == next.id }, keepLive = grid)
                             }
                             close()
                         }.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1795,16 +1860,20 @@ private fun shareSession(context: Context, s: PlaySession?, card: MediaCard?) {
 private fun enqueueLongDownload(vm: AppViewModel, s: PlaySession, card: MediaCard?) {
     val core = vm.client ?: return vm.showToast("离线下载暂不可用")
     val r = vm.playback.request
+    val episode = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex }
     val request = DownloadRequest(
         source = s.source,
-        id = r?.id ?: s.id,
-        title = s.title.ifBlank { card?.title.orEmpty() },
+        // MyTV may have been asked for a title and opened a site's film: its record and its other downloads go by that.
+        id = if (s.source == Mode.TVBOX) s.id else r?.id ?: s.id,
+        // Some MyTV sites leave the name out of a film's detail (#1542).
+        title = s.title.ifBlank { card?.title.orEmpty() }.ifBlank { vm.playOrigin?.title.orEmpty() },
+        subtitle = if (s.source == Mode.TVBOX) episode?.title.orEmpty() else "",
         author = s.author.ifBlank { card?.author.orEmpty() },
         cover = s.cover.ifBlank { card?.cover.orEmpty() },
         aspect = if (s.isVertical) "9:16" else "16:9",
         routeId = r?.routeId.orEmpty(),
         episodeIndex = s.currentEpisodeIndex,
-        episodeId = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex }?.id.orEmpty(),
+        episodeId = episode?.id.orEmpty(),
         quality = s.qualities.firstOrNull { it.active }?.id.orEmpty(),
     )
     vm.viewModelScope.launch {

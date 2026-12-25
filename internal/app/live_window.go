@@ -23,7 +23,6 @@ type liveWindow struct {
 	pinned, winFS, chatOpen bool
 	awayMin, awayOff        bool
 	winBg, toast            string
-	indicator               indicator
 	blurClick               blurResumeClick
 	closed                  bool
 }
@@ -83,6 +82,7 @@ func (a *app) livePopOutCell(slotIdx int) *liveWindow {
 	}
 	cell.detachSurface()
 	l.cells[slotIdx] = newLiveCell(slotIdx)
+	l.cells[slotIdx].volume = cell.volume
 	lw := a.liveNewWindow(cell)
 	if cell.muted && cell.volume > 0 {
 		cell.muted = false
@@ -116,6 +116,7 @@ func (a *app) liveOpenVideoInWindow(room liveChanDrag) *liveWindow {
 		}
 	}
 	lw := a.liveNewWindow(newLiveCell(-1))
+	lw.cell.volume = a.liveInitialVolume(-1)
 	a.liveOpenBroadcastForCell(lw.cell, room)
 	newLiveOSWindow(lw)
 	return lw
@@ -274,14 +275,16 @@ func (lw *liveWindow) ensureOSWindow() {
 	}
 	lw.winBg = a.paletteFor(a.orbitIsDark(), modeLive).bgHex
 	r := a.liveWindowBounds(mygo.Screen.DisplayMatching(a.win.Bounds()).WorkArea)
-	w := mygo.NewWindow(mygo.WindowOptions{
-		Title:    rawStr(lw.cell.displayTitle()),
+	opts := mygo.WindowOptions{
+		Title:    rawStr(a.osWindowTitle(lw.cell.displayTitle())),
 		Position: &mygo.Point{X: r.X, Y: r.Y},
 		Width:    r.Width, Height: r.Height,
 		MinWidth: liveMinWidth, MinHeight: liveMinHeight,
 		BackgroundColor: lw.winBg,
 		Content:         ui.View(lw.view),
-	})
+	}
+	hidePlayerTitleBar(&opts, liveWindowBarH)
+	w := mygo.NewWindow(opts)
 	lw.win = w
 	last := [2]int{r.Width, r.Height}
 	w.OnResize(func() {
@@ -350,11 +353,6 @@ func (lw *liveWindow) togglePin() {
 		lw.win.SetAlwaysOnTop(lw.pinned)
 	}
 	lw.toast = onOff(lw.pinned, "直播窗口已置顶", "已取消直播窗口置顶")
-}
-
-func (lw *liveWindow) nudge(d float64) {
-	lw.app.liveSetVolumeForCell(lw.cell, lw.cell.volume+d)
-	lw.indicator = indicator{label: tl("音量"), value: fmt.Sprintf("%.0f%%", lw.cell.volume*100), fresh: true}
 }
 
 func (lw *liveWindow) menu(m *ui.Menu) {
@@ -434,14 +432,17 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 	c.OnShortcut(0, ui.KeyD, once(func() { a.liveToggleDelayMenu(cell) }))
 	c.OnShortcut(0, ui.KeyX, once(func() { lw.chatOpen = !lw.chatOpen }))
 	c.OnShortcut(0, ui.KeyM, once(func() { a.liveToggleMuteForCell(cell) }))
-	a.volumeKeys(c, true, lw.nudge)
+	a.volumeKeys(c, true, func(d float64) { a.liveNudgeVolume(cell, d) })
 	a.appMuteKeys(c)
 }
 
+const liveWindowBarH = 42
+
 func (lw *liveWindow) topBar(c *ui.Context) {
-	ui.Row(c.Key("live-win-title")).Height(42).PaddingX(12).Gap(8).AlignItems(ui.Center).DragWindow().Background(pal.raised).Children(func() {
+	row := ui.Row(c.Key("live-win-title")).Height(liveWindowBarH).Gap(8).AlignItems(ui.Center).Background(pal.raised)
+	playerTitleRow(c, row, 12, 12).Children(func() {
 		livePlatformBadge(c, lw.cell.platform, 18).Tooltip(tl(livePlatformLabel(lw.cell.platform)))
-		rawText(c, lw.cell.displayTitle()).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		rawText(c, lw.cell.displayTitle()).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		if livepkg.IsDesktopOnly(lw.cell.platform) && iconButton(c.Key("live-win-browser"), iconLink, 14, pal.text, "在浏览器中观看").Tooltip(tl("在浏览器中观看")).Clicked() {
 			lw.app.liveOpenBrowser(lw.cell)
 		}
@@ -453,7 +454,8 @@ func (lw *liveWindow) topBar(c *ui.Context) {
 		if iconButton(c.Key("live-win-pin"), onOff(lw.pinned, iconPinFilled, iconPin), 15, onOff(lw.pinned, pal.accent, pal.text), label).Tooltip(tl(label)).Clicked() {
 			lw.togglePin()
 		}
-		if iconButton(c.Key("live-win-close"), iconClose, 15, pal.muted, "关闭窗口").Tooltip(tl("关闭窗口")).Clicked() {
+		// Beside the window's own close button at the right, a second would be one too many.
+		if c.TitleBar().Right == 0 && iconButton(c.Key("live-win-close"), iconClose, 15, pal.muted, "关闭窗口").Tooltip(tl("关闭窗口")).Clicked() {
 			lw.close()
 		}
 	})
@@ -473,12 +475,14 @@ func (lw *liveWindow) view(c *ui.Context) {
 	t.Accent, t.AccentText = pal.accent, white
 	t.Inverse, t.InverseText = onOff(pal.dark, white, ui.Hex("#11141e")), onOff(pal.dark, ui.Hex("#11141e"), white)
 	t.Selection = pal.accent.Alpha(.35)
-	t.Font = a.effectiveUIFont()
+	t.Font = a.themeFont()
 	if lw.win != nil && lw.winBg != pal.bgHex {
 		lw.winBg = pal.bgHex
 		_ = lw.win.SetBackgroundColor(pal.bgHex)
 	}
-	c.SetZoom(a.fitZoom())
+	zoom := a.fitZoom()
+	c.SetZoom(zoom)
+	syncPlayerTitleBar(lw.win, liveWindowBarH, zoom, pal.dark)
 	c.SetTheme(&t)
 	key := fmt.Sprintf("live-win-%d", lw.id)
 	root := ui.Column(c.Key(key)).Fill().Font(t.Font)
@@ -508,10 +512,6 @@ func (lw *liveWindow) view(c *ui.Context) {
 			}
 		})
 	})
-	if lw.indicator.fresh {
-		c.AddToast(ui.Toast{ID: "indicator", Title: fmt.Sprintf("%s %s", lw.indicator.label, lw.indicator.value)})
-		lw.indicator = indicator{}
-	}
 	if lw.toast != "" {
 		c.Toast(tl(lw.toast))
 		lw.toast = ""

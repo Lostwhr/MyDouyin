@@ -85,16 +85,17 @@ func (ev *events) serve(ctx context.Context, c *websocket.Conn) {
 
 // Event types (contract §6).
 const (
-	EvRemoteSearch      = "remote.search"
-	EvRemoteOpen        = "remote.open"
-	EvRemoteSourceAdded = "remote.source_added"
-	EvRemoteProxy       = "remote.proxy_updated"
-	EvRemoteKey         = "remote.key"
-	EvHandoff           = "companion.handoff"
-	EvCompanionStatus   = "companion.status"
+	EvRemoteSearch          = "remote.search"
+	EvRemoteOpen            = "remote.open"
+	EvRemoteSourceAdded     = "remote.source_added"
+	EvRemoteProxy           = "remote.proxy_updated"
+	EvRemoteKey             = "remote.key"
+	EvHandoff               = "companion.handoff"
+	EvCompanionStatus       = "companion.status"
 	EvAuthUpdated           = "auth.updated"
 	EvPluginSettingsUpdated = "plugin.settings_updated"
 	EvToast                 = "toast"
+	EvTVBoxQR               = "tvbox.qr" // TVBoxQR
 	// EvDownloadUpdated is sent on every download state change and
 	// throttled progress step, with the DownloadItem as its payload.
 	EvDownloadUpdated = "download.updated"

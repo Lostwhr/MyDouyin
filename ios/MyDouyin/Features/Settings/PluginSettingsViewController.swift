@@ -15,6 +15,20 @@ final class PluginSettingsViewController: UIViewController {
         case listHeader(CorePluginSettingField)
         case listItem(CorePluginSettingField, CorePluginSettingListItem)
         case listEmpty(String)
+        case size(AppSize)
+    }
+
+    /// A size the app keeps for a plugin (#1450), set in steps on this page.
+    fileprivate struct AppSize {
+        let title: String
+        let footer: String
+        let sample: String
+        let sampleFont: UIFont
+        /// What its buttons act on, for VoiceOver.
+        let noun: String
+        let id: String
+        let percents: ClosedRange<Int>
+        let setting: WritableKeyPath<AppSettings, Int>
     }
 
     private struct TableSection {
@@ -130,9 +144,11 @@ final class PluginSettingsViewController: UIViewController {
         tableView.register(PluginSettingListHeaderCell.self, forCellReuseIdentifier: PluginSettingListHeaderCell.reuseId)
         tableView.register(PluginSettingListItemCell.self, forCellReuseIdentifier: PluginSettingListItemCell.reuseId)
 
+        tableView.register(PluginSizeCell.self, forCellReuseIdentifier: PluginSizeCell.reuseId)
+
         refreshControl.tintColor = Theme.textSecondary
         refreshControl.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
-        tableView.refreshControl = refreshControl
+        if !hasOnlyTextSize { tableView.refreshControl = refreshControl }
 
         view.addSubview(tableView)
         NSLayoutConstraint.activate([
@@ -269,26 +285,58 @@ final class PluginSettingsViewController: UIViewController {
         tableView.reloadData()
     }
 
+    /// The page has only what the app keeps itself: the plugin has no settings to ask the core for.
+    private var hasOnlyTextSize: Bool { mode.hasTextSize && !mode.supportsPluginSettings }
+
     private func rebuildTableModel() {
+        tableSections = hasOnlyTextSize ? [] : pluginSections()
+        if mode.hasTextSize {
+            let sizes = Self.appSizes.map { TableSection(title: $0.title, footer: $0.footer, rows: [.size($0)]) }
+            tableSections.insert(contentsOf: sizes, at: 0)
+        }
+    }
+
+    private static let appSizes = [
+        AppSize(
+            title: "首页缩放",
+            footer: "「发现」等首页列表的封面、标题、作者和点赞数按这个比例显示，列数随之增减：放大后每行更少，缩小后每行更多。",
+            sample: "今天的穿搭分享",
+            sampleFont: Theme.Font.cardTitleCompact(),
+            noun: "首页卡片",
+            id: "browseSize",
+            percents: AppSettings.xhsBrowsePercents,
+            setting: \.xhsBrowsePercent
+        ),
+        AppSize(
+            title: "文字大小",
+            footer: "笔记的标题、正文、评论和回复按这个大小显示。图片和按钮不变，也不影响其他插件。",
+            sample: "今天的穿搭分享，评论和回复也是这个大小",
+            sampleFont: .systemFont(ofSize: 15.5),
+            noun: "文字",
+            id: "textSize",
+            percents: AppSettings.xhsTextPercents,
+            setting: \.xhsTextPercent
+        ),
+    ]
+
+    private func pluginSections() -> [TableSection] {
         guard let schema else {
-            tableSections = [
+            return [
                 TableSection(
                     title: nil,
                     footer: nil,
                     rows: [isLoading ? .loading : .empty(lastErrorMessage ?? "暂无可配置项")]
                 ),
             ]
-            return
         }
 
         if schema.sections.isEmpty {
-            tableSections = [
+            return [
                 TableSection(title: nil, footer: nil, rows: [.empty("暂无可配置项")]),
             ]
-            return
         }
 
-        tableSections = schema.sections.map { section in
+        return schema.sections.map { section in
             var rows: [Row] = []
             for field in section.fields {
                 let kind = field.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -329,6 +377,7 @@ final class PluginSettingsViewController: UIViewController {
     }
 
     func loadSchema() async {
+        guard !hasOnlyTextSize else { return }
         isLoading = true
         lastErrorMessage = nil
         if schema == nil {
@@ -504,6 +553,16 @@ extension PluginSettingsViewController: UITableViewDataSource, UITableViewDelega
             config.textProperties.font = Theme.Font.caption()
             cell.contentConfiguration = config
             applyNativeSettingsCellChrome(cell, selectable: false)
+            return cell
+
+        case .size(let size):
+            let cell = tableView.dequeueReusableCell(withIdentifier: PluginSizeCell.reuseId, for: indexPath) as! PluginSizeCell
+            cell.configure(size, percent: store.settings[keyPath: size.setting]) { [weak self, weak cell] percent in
+                guard let self else { return }
+                self.store.settings[keyPath: size.setting] = percent
+                cell?.show(percent)
+                self.tableView.performBatchUpdates(nil) // the sample's height
+            }
             return cell
 
         case .textInput(let field, let isPassword):
@@ -839,6 +898,98 @@ private final class PluginSettingTextFieldCell: UITableViewCell, UITextFieldDele
             onInlineSubmit?(textField.text ?? "")
         }
         return true
+    }
+}
+
+/// `A−  110%  A+` over a sample at that size, and 恢复默认.
+@MainActor
+private final class PluginSizeCell: UITableViewCell {
+    static let reuseId = "PluginSizeCell"
+    private static let step = 10
+
+    private let sample = UILabel()
+    private let value = UILabel()
+    private let smaller = UIButton(type: .system)
+    private let larger = UIButton(type: .system)
+    private let reset = UIButton(type: .system)
+    private var size: PluginSettingsViewController.AppSize?
+    private var percent = 100
+    private var onChange: ((Int) -> Void)?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        applyNativeSettingsCellChrome(self, selectable: false)
+
+        sample.textColor = Theme.textPrimary
+        sample.numberOfLines = 0
+
+        value.font = Theme.Font.tabularMeta(size: 15, weight: .semibold)
+        value.textColor = Theme.textPrimary
+        value.textAlignment = .center
+
+        setUp(smaller, title: "A−") { $0 - Self.step }
+        setUp(larger, title: "A+") { $0 + Self.step }
+        setUp(reset, title: "恢复默认") { _ in 100 }
+
+        let controls = UIStackView(arrangedSubviews: [smaller, value, larger, UIView(), reset])
+        controls.alignment = .center
+        controls.spacing = 8
+        let stack = UIStackView(arrangedSubviews: [sample, controls])
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            value.widthAnchor.constraint(equalToConstant: 56),
+            smaller.widthAnchor.constraint(equalToConstant: 48),
+            larger.widthAnchor.constraint(equalToConstant: 48),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Theme.Space.lg),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Theme.Space.lg),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setUp(_ button: UIButton, title: String, next: @escaping (Int) -> Int) {
+        var config = button === reset ? UIButton.Configuration.plain() : .gray()
+        config.title = title
+        config.baseForegroundColor = Theme.textPrimary
+        config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4)
+        button.configuration = config
+        button.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.onChange?(next(self.percent))
+        }, for: .touchUpInside)
+    }
+
+    func configure(_ size: PluginSettingsViewController.AppSize, percent: Int, onChange: @escaping (Int) -> Void) {
+        self.size = size
+        self.onChange = onChange
+        sample.text = size.sample
+        smaller.accessibilityLabel = "缩小\(size.noun)"
+        larger.accessibilityLabel = "放大\(size.noun)"
+        reset.accessibilityLabel = "恢复默认\(size.noun)大小"
+        sample.accessibilityIdentifier = "\(size.id).sample"
+        value.accessibilityIdentifier = "\(size.id).value"
+        smaller.accessibilityIdentifier = "\(size.id).smaller"
+        larger.accessibilityIdentifier = "\(size.id).larger"
+        reset.accessibilityIdentifier = "\(size.id).reset"
+        show(percent)
+    }
+
+    func show(_ percent: Int) {
+        guard let size else { return }
+        self.percent = percent
+        sample.font = size.sampleFont.withSize(size.sampleFont.pointSize * CGFloat(percent) / 100)
+        value.text = "\(percent)%"
+        smaller.isEnabled = percent > size.percents.lowerBound
+        larger.isEnabled = percent < size.percents.upperBound
+        reset.isEnabled = percent != 100
     }
 }
 

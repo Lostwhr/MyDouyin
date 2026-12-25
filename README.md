@@ -27,14 +27,14 @@
 > [!NOTE]
 > **本分支说明（`feature/hongguo-favorites-sync`）**
 >
-> 本分支是 `margbug01/MyDouyin` 的定制 fork，基线对应上游桌面 `v0.3.33` / 移动端 `mobile-v0.4.12`，**功能增量为「客厅伴侣收藏追剧 / 红果追剧双向同步」与「片库收藏追剧纳入懂片帝收藏」**：
+> 本分支是 `margbug01/MyDouyin` 的定制 fork，基线对应上游桌面 `v0.3.38` / 移动端 `mobile-v0.4.17`，**功能增量为「客厅伴侣收藏追剧 / 红果追剧双向同步」与「片库收藏追剧纳入懂片帝收藏」**：
 >
 > 1. **收藏追剧跨端同步**：扩展 `/companion/v1/history/sync` 协议，在原有的「继续观看」(`watched`) 之外双向同步 `hub.json` 的 `bookmarks`（收藏追剧列表），覆盖红果短剧、人人视频、懂片帝等平台的本地收藏/追剧；本地收藏变更后约 10 秒防抖自动同步，协议向后兼容。
 > 2. **红果「我的追剧」双向同步**：修正红果追剧数据路径为 `Douyin/hongguo-history.json`，纳入伴侣配置导出清单，并在 Windows / Android / iOS 接收端按「追剧取并集、进度取更远、尊重本机取消追剧」策略合并导入；同时在 `/companion/v1/history/sync` 增加 `hongguo` 字段，手机 / 电视 / 电脑会把本机红果追剧（含收藏与观看进度）推给服务端合并（`internal/hg` 的 `ExportHistoryFile` / `ImportHistoryFile`），服务端回传合并结果，Android / iOS / Windows 服务端与无头 `companiond` 均已支持。服务端合并到新数据后广播 `companion.history`，其它已连接设备约 10 秒内自动拉取刷新；取消追剧会写入带时间戳的 `favoriteOff` 取消标记并随 `hongguo` 文件同步，其它端按时间合并即可同步取消（旧收藏不会把已取消的剧加回来，之后重新追剧仍可覆盖取消标记）。Windows 桌面作为客户端连伴侣服务端时，每次同步也会携带本机红果追剧并合并回传，桌面点追剧 / 取消追剧后约 10 秒推送（不再只有桌面端自己看得到）。手机端点红果「追剧」先写本机追剧并立即发出 `history.updated` 与伴侣同步，再尝试写云端账号；云端失败不再回滚本机追剧，新追的剧一定能显示并同步到其它端。
 > 3. **手机端追剧后片库即时刷新**：红果 / 懂片帝追剧或收藏操作完成后内核发出 `history.updated`，Android / iOS 片库「收藏追剧」自动重载；Android 片库加载改为世代号重入（新加载作废旧结果，不再因 loading 中跳过刷新或旧结果覆盖新书签），随时点追剧 / 收藏后返回片库立即显示；修复 Android `collectedCards` 只 `putIfAbsent` 导致「取消再追剧后仍被过滤不显示」的问题。iOS 片库同样以加载世代号丢弃过期结果，并在收藏成功后直接重载「收藏追剧」。
 > 4. **懂片帝收藏进「收藏追剧」**：懂片帝插件新增 `favorites` 能力与 `favoritesFeed` 钩子（调用 `/v1/users/me/favorites`，签名请求、游标分页），并新增 `mine`（我的收藏）频道；Android / iOS 片库「收藏追剧」标签在红果、B 站、人人视频之外列出「懂片帝 · 我的收藏」，未登录时提示登录懂片帝，登录后展示账号收藏。由于懂片帝没有写入收藏的接口，Android / iOS / Windows 对懂片帝点「追剧 / 收藏」现在写入本机 `hub.json` 书签（即片库中的「懂片帝 · 本地收藏」），点击后立即出现在「收藏追剧」并经伴侣同步到其它端；取消追剧即删除本机书签并记录带时间戳的 `bookmarkRemoved` 取消标记，经 `/companion/v1/history/sync` 的 `bookmarkRemoved` 字段同步到服务端与其它端，旧端残留的旧收藏不会让已取消的内容反复出现；重新收藏时间更新则覆盖取消标记。「懂片帝 · 本地收藏」读取 `hub.json` `bookmarks`，登录与否都显示，本地收藏变更时发出 `history.updated` 事件，Windows 作为伴侣服务端时还会主动推送 `companion.history` 让手机即时拉取。
 > 5. **Docker 服务端（路由器 / NAS）集成**：fork 自带 `companion-docker.yml` 可构建多架构 `ghcr.io/lostwhr/mydouyin-companion`（`linux/amd64`、`linux/arm64`），`companiond` 在 `DataDir/Douyin/hongguo-history.json` 维护合并后的红果追剧并随配置导出给各端；电视 / 手机 / 电脑（伴侣切到客户端模式）全部配对同一服务端即可互相同步观看历史、本地收藏、红果追剧与登录态。
-> 6. **构建范围与命名**：Windows amd64 仅产出 `mydouyin-setup-0.3.33-amd64.exe` 安装包（不再单独提供 `MyDouyin.exe` 绿色版）；另产出 Android arm64-v8a（`mydouyin-tv-0.4.12-arm64-v8a.apk`）与 iOS 未签名 IPA（`mydouyin-ios-0.4.12-unsigned.ipa`），文件名与上游原版同名、版本号沿用上游以便对照更新；不修改上游仓库、不提 PR。
+> 6. **构建范围与命名**：Windows amd64 仅产出 `mydouyin-setup-0.3.38-amd64.exe` 安装包（不再单独提供 `MyDouyin.exe` 绿色版）；另产出 Android arm64-v8a（`mydouyin-tv-0.4.17-arm64-v8a.apk`）与 iOS 未签名 IPA（`mydouyin-ios-0.4.17-unsigned.ipa`），文件名与上游原版同名、版本号沿用上游以便对照更新；不修改上游仓库、不提 PR。
 
 **开源原生十合一视频、直播、小说与有声书多端客户端（macOS / Windows / Linux / Android / Android TV / iOS / Docker Web 与伴侣）**
 
@@ -201,6 +201,16 @@ go test -short . ./internal/...
 - **macOS 跨平台发版打包**（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`windows/arm64`、`linux/amd64`）：`./scripts/build-release.sh`（默认仅保留最新 1 份 `build.noindex/release-*`）。
 - **发布至 Cloudflare R2 与 GitHub Releases**：`./scripts/publish-release.sh`（只发 R2 可加 `--r2-only`）。
 - **Windows 本地打包（PowerShell 7）**：`./scripts/build-windows.ps1`（支持 `-Arch amd64`、`-Arch arm64`、`-Arch all`）。
+
+---
+
+## 代码签名策略（Windows）
+
+- **致谢与证书来源**：Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)。
+- **签名范围**：官方发布的 Windows 桌面端可执行文件（`MyDouyin.exe`）及 NSIS 安装包（`mydouyin-setup-<版本>-amd64.exe`、`mydouyin-setup-<版本>-arm64.exe`）。
+- **构建与审批流程**：所有待签名 Windows 产物均在 GitHub 托管构建环境（GitHub-hosted runners）中通过 [`.github/workflows/windows-sign.yml`](.github/workflows/windows-sign.yml) 从本仓库公开源码直接编译生成，不接受本地构建产物上传；正式发布签名（`release-signing`）需由维护者审批后签发。
+- **团队角色**：作者、代码审阅与签名审批人（Member / Approver）均为仓库维护者 `@margbug01`。
+- **隐私声明**：MyDouyin 不包含任何遥测、统计或第三方数据上报，所有登录凭据、观看历史与设置仅保存在用户本机（可选的 WebDAV 或局域网伴侣同步均由用户自行配置）。
 
 ---
 

@@ -35,15 +35,14 @@ type Query struct {
 // file for both. Writes coalesce on a timer so the UI thread never waits on
 // the disk; Flush on the way out.
 type Log struct {
-	path      string
-	baseDir   string
-	mu        sync.Mutex
-	saveMu    sync.Mutex
-	watched   map[string]Item
-	bookmarks map[string]Item
-	// bookmarkRemoved is when each (src:id) bookmark was last removed, so a
-	// stale copy from another device or the companion cannot bring it back.
+	path            string
+	baseDir         string
+	mu              sync.Mutex
+	saveMu          sync.Mutex
+	watched         map[string]Item
+	bookmarks       map[string]Item
 	bookmarkRemoved map[string]time.Time
+	folders         []Folder // of bookmarks, oldest first
 	searches        []Query
 	// cleared is when each source's history was last cleared: what its
 	// site still lists from before then stays hidden.
@@ -77,6 +76,7 @@ type logFile struct {
 	Watched         []Item               `json:"watched"`
 	Bookmarks       []Item               `json:"bookmarks,omitempty"`
 	BookmarkRemoved map[string]time.Time `json:"bookmarkRemoved,omitempty"`
+	Folders         []Folder             `json:"folders,omitempty"`
 	Searches        []Query              `json:"searches,omitempty"`
 	Cleared         map[Source]time.Time `json:"cleared,omitempty"`
 	Hidden          map[string]time.Time `json:"hidden,omitempty"`
@@ -133,6 +133,13 @@ func OpenLog(path string) (*Log, error) {
 		if k != "" && !at.IsZero() {
 			l.bookmarkRemoved[k] = at
 		}
+	}
+	for _, f := range f.Folders {
+		if f.ID == "" {
+			continue
+		}
+		f.Items = slices.DeleteFunc(f.Items, func(key string) bool { _, ok := l.bookmarks[key]; return !ok })
+		l.folders = append(l.folders, f)
 	}
 	l.searches = f.Searches
 	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
@@ -202,6 +209,10 @@ func (l *Log) recordLocked(it Item, synced bool) bool {
 		}
 	}
 	l.watched[key] = it
+	if bm, ok := l.bookmarks[key]; ok && bm.ContentKind == "" && it.ContentKind != "" {
+		bm.ContentKind = it.ContentKind // bookmarked before the kind was known
+		l.bookmarks[key] = bm
+	}
 	delete(l.hidden, key)
 	delete(l.forgottenAt, key)
 	return true
@@ -587,6 +598,7 @@ func (l *Log) writeWithMode(scheduled bool) error {
 	for k, t := range l.bookmarkRemoved {
 		bookmarkRemoved[k] = t
 	}
+	folders := cloneFolders(l.folders)
 	searches := append([]Query(nil), l.searches...)
 	cleared := make(map[Source]time.Time, len(l.cleared))
 	for src, t := range l.cleared {
@@ -606,7 +618,7 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		}
 	}
 
-	data, err := json.Marshal(logFile{Version: 1, Watched: items, Bookmarks: bookmarks, BookmarkRemoved: bookmarkRemoved, Searches: searches, Cleared: cleared, Hidden: hidden})
+	data, err := json.Marshal(logFile{Version: 1, Watched: items, Bookmarks: bookmarks, BookmarkRemoved: bookmarkRemoved, Folders: folders, Searches: searches, Cleared: cleared, Hidden: hidden})
 	if err != nil {
 		return err
 	}

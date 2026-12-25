@@ -41,6 +41,10 @@ type picViewer struct {
 	// topped: a long picture (picLong) was put with its top showing, as it
 	// opens; the wheel scrolls it from there.
 	topped bool
+	// wheelSteps: the wheel steps a post's pictures (#1463), and with Ctrl or
+	// Cmd held, or over one zoomed in, it zooms as over a lone picture.
+	wheelSteps bool
+	wheel      wheelTurn
 }
 
 // picReadWidth is the widest a long picture opens, in points: a column
@@ -72,6 +76,24 @@ func (v *picViewer) show(img *images, pics []dy.CommentPic, idx int) {
 		idx = 0
 	}
 	*v = picViewer{open: true, img: img, pics: pics, idx: idx, zoom: 1, saving: v.saving}
+}
+
+// whole asks on lane for picture i at the size the viewer shows it, and
+// returns the key it is kept by.
+func (v *picViewer) whole(i int, lane imageLane) (string, *picture) {
+	u := v.pics[i].Full()
+	still := u != "" && !picURLIsGIF(u)
+	key := "@full:" + u
+	switch {
+	case v.readable && still:
+		key = "@read:" + u
+		return key, v.img.picture(key, u, photoEdge, false, true, lane)
+	case v.fullEdge > 0 && still:
+		return key, v.img.picture(key, u, v.fullEdge, false, false, lane)
+	default:
+		key = "@motion:" + key
+		return key, v.img.picture(key, u, commentFullEdge, true, false, lane)
+	}
 }
 
 func (a *app) collectCommentSticker(v *picViewer, pic dy.CommentPic) {
@@ -144,19 +166,26 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 	}
 	pic := v.pics[v.idx]
 	fullURL := pic.Full()
-	var bmp *ui.Bitmap
+	key, whole := v.whole(v.idx, imageLaneMain)
+	bmp := v.img.show(whole)
 	var player *ui.VideoPlayer // a GIF's or an animated WebP's frames, playing (#230)
-	isGIF := picURLIsGIF(fullURL)
-	switch {
-	case v.readable && fullURL != "" && !isGIF:
-		bmp = v.img.getReadable(fullURL)
-	case v.fullEdge > 0 && fullURL != "" && !isGIF:
-		bmp = v.img.getKeyed("@full:"+fullURL, fullURL, v.fullEdge)
-	default:
-		bmp, player = v.img.getFull(fullURL)
+	if bmp != nil {
+		player = whole.player
 	}
-	if bmp == nil && pic.Thumb != "" {
-		bmp, player = v.img.getMotion(pic.Thumb, pic.Thumb, commentPicEdge) // the list's, while the whole one loads
+	preview := bmp == nil
+	if preview {
+		// The page under the viewer mostly shows the picture already, smaller.
+		bmp, player = v.img.loadedCopy(pic.Thumb, fullURL)
+		if bmp == nil && pic.Thumb != "" && pic.Thumb != fullURL {
+			bmp, player = v.img.getMotion(pic.Thumb, pic.Thumb, commentPicEdge)
+		}
+	}
+	// The ones a step away load ahead. No further: a long picture to read
+	// takes up to 64 MB, and steps past these show the page's copy meanwhile.
+	for _, d := range []int{1, -1} {
+		if i := (v.idx + d + len(v.pics)) % len(v.pics); i != v.idx {
+			v.whole(i, imageLaneSoft)
+		}
 	}
 
 	winW, winH := c.Size()
@@ -197,7 +226,7 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 			if len(v.pics) > 1 {
 				title = fmt.Sprintf("%d / %d", v.idx+1, len(v.pics))
 			}
-			ui.Text(c, tl(title)).FontSize(13).FontWeight(600).TextColor(vid.text).Grow(1)
+			ui.Text(c, tl(title)).FontSize(13).FontWeight(boldWeight(600)).TextColor(vid.text).Grow(1)
 
 			toolBtn := func(key string, icon *ui.SVG, label string) bool {
 				b := ui.ButtonBase(c.Key(key)).Size(28, 28).Radius(7).Center().FocusRing(false).Label(tl(label))
@@ -284,9 +313,20 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 						v.panY -= ev.DY
 						return true
 					}
+					if v.wheelSteps && v.zoom <= 1 && ev.Mods&(ui.Ctrl|ui.Cmd) == 0 {
+						if ev.DY == 0 {
+							return true
+						}
+						delta := v.wheel.step(ev, a.clockNow(), pictureWheelWait(ev))
+						if to := v.idx + delta; delta != 0 && to >= 0 && to < len(v.pics) {
+							v.step(delta)
+						}
+						return true
+					}
 					if ev.DY == 0 || ev.Momentum {
 						return true
 					}
+					v.wheel.at = a.clockNow() // zooming out to the whole picture goes no further
 					if ev.Precise {
 						v.setZoom(v.zoom - ev.DY/160)
 					} else {
@@ -308,13 +348,17 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 			}
 			limitX, limitY := max(0, (drawW-boxW)/2), max(0, (drawH-boxH)/2)
 			if long && !v.topped {
-				v.panY, v.topped = limitY, true
+				v.panY, v.topped = limitY, !preview // the whole one may stand taller
 			}
 			v.panX = max(-limitX, min(v.panX, limitX))
 			v.panY = max(-limitY, min(v.panY, limitY))
 			canvas.Children(func() {
 				if bmp == nil {
-					ui.Text(c, tl("图片载入中…")).FontSize(13).TextColor(vid.muted)
+					if v.img.failedAt(key) {
+						pictureFailed(c, v.img, key, vid.muted)
+					} else {
+						ui.Text(c, tl("图片载入中…")).FontSize(13).TextColor(vid.muted)
+					}
 					return
 				}
 				if player != nil {
@@ -322,9 +366,14 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 				} else {
 					ui.Image(c, bmp).Absolute().Size(drawW, drawH).Left((boxW-drawW)/2 + v.panX).Top((boxH-drawH)/2 + v.panY).PassThrough()
 				}
+				if preview && v.img.gaveUp(key) { // the page's copy stays, and says it is not the whole one
+					ui.Row(c).Absolute().Bottom(12).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
+						ui.Text(c, tl("图片加载失败，点击重试")).FontSize(12.5).TextColor(white).Padding(5, 11).Radius(14).Background(ui.RGBA(0, 0, 0, 0.58))
+					})
+				}
 			})
 			_, _, dragged := canvas.DragEnded()
-			if canvas.Clicked() && !dragged && bmp != nil {
+			if canvas.Clicked() && !dragged && !(preview && retryPicture(v.img, key)) && bmp != nil {
 				v.zoom = onOff(v.zoom > 1.05, float32(1), 1.75)
 			}
 

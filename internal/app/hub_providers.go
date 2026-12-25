@@ -119,8 +119,10 @@ func (p dyHubProvider) Recent(context.Context) ([]hub.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 观看历史 carries no watch time: its items stay undated, so they fill in
-	// metadata and follow the timed ones rather than pass for just watched.
+	// The time 观看历史 gives is when Douyin was told, up to minutes after the
+	// watching: a video deleted from the timeline meanwhile would come back as
+	// watched since. Its items stay undated, filling in metadata and following
+	// the timed ones.
 	return dyHubItems(vs, hub.Douyin), nil
 }
 
@@ -146,14 +148,15 @@ func dyHubItems(vs []dy.Video, src hub.Source) []hub.Item {
 			continue
 		}
 		out = append(out, hub.Item{
-			Source:   src,
-			ID:       v.ID,
-			Title:    v.Desc,
-			Author:   v.Author,
-			UID:      v.AuthorUID,
-			Cover:    v.Cover,
-			Live:     v.Live != nil,
-			Duration: v.Duration,
+			Source:      src,
+			ID:          v.ID,
+			Title:       v.Desc,
+			Author:      v.Author,
+			UID:         v.AuthorUID,
+			Cover:       v.Cover,
+			ContentKind: dyContentKind(v),
+			Live:        v.Live != nil,
+			Duration:    v.Duration,
 		})
 	}
 	return out
@@ -467,7 +470,7 @@ func (p fqHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error)
 	}
 	out := make([]hub.Item, 0, len(res.Items))
 	for _, b := range res.Items {
-		id := fqHubEncodeID(b.SourceID, b.BookID)
+		id := fq.BookRef(b.SourceID, b.BookID)
 		if id == "" {
 			continue
 		}

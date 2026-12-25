@@ -211,6 +211,20 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 		return
 	}
 
+	gen := p.webSign.gen
+	if a.win == nil {
+		a.pluginCreateWebSign(p, loginURL, domain, gen)
+		return
+	}
+	p.webSign.status = "正在准备网页登录…"
+	a.post(func() {
+		if !a.quitting && a.pluginAlive(p) && p.webSign.gen == gen && p.authOpen && !p.authByCookie {
+			a.pluginCreateWebSign(p, loginURL, domain, gen)
+		}
+	})
+}
+
+func (a *app) pluginCreateWebSign(p *pluginApp, loginURL, domain string, gen int) {
 	var (
 		v        *mygo.WebView
 		webSess  *mygo.Session
@@ -218,8 +232,8 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 		pageOpts mygo.PageOptions
 	)
 	if a.win != nil {
-		if !strings.EqualFold(strings.TrimSpace(p.manifest.Network.ProxyPolicy), "direct") && a.overseas.upstream != nil {
-			pageOpts, _ = a.overseas.pageOptions()
+		if !strings.EqualFold(strings.TrimSpace(p.manifest.Network.ProxyPolicy), "direct") && a.hostApp().overseas.upstream != nil {
+			pageOpts, _ = a.hostApp().overseas.pageOptions()
 		}
 		if pageOpts.Session == nil {
 			webSess = mygo.NewEphemeralSession()
@@ -231,12 +245,19 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 		if runtime.GOOS == "darwin" {
 			pageOpts.UserAgentSuffix = safariUA
 		}
+		pageOpts = pluginUserAgentPageOptions(pageOpts, p.manifest.Network.UserAgent)
 		var err error
-		v, err = a.win.NewWebView(mygo.WebViewOptions{
+		v, err = newWebView(a.win, mygo.WebViewOptions{
 			URL:             "about:blank",
 			Page:            pageOpts,
 			BackgroundColor: onOff(pal.dark, "#1b1c23", "#ffffff"),
 		})
+		if a.quitting || !p.authOpen || p.webSign.gen != gen || !a.pluginAlive(p) {
+			if v != nil {
+				v.Destroy()
+			}
+			return
+		}
 		if err != nil {
 			p.webSign.status = "打开内置网页登录失败，请切换至导入 Cookie 或在浏览器登录"
 			p.webSign.err = err.Error()
@@ -255,7 +276,6 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 	p.webSign.checkMu = checkMu
 	p.webSign.completed = completed
 	p.webSign.status = "正在准备网页登录…"
-	gen := p.webSign.gen
 	live := func() bool {
 		return ctx.Err() == nil && a.pluginAlive(p) && p.webSign.gen == gen && p.authOpen && !p.authByCookie
 	}
@@ -532,7 +552,7 @@ func (a *app) pluginWebSignDialog(c *ui.Context, p *pluginApp) {
 			panel.Height(panelH)
 		}
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key(prefix+"-websign-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 				p.authOpen = false
 			}
@@ -542,7 +562,7 @@ func (a *app) pluginWebSignDialog(c *ui.Context, p *pluginApp) {
 				name := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID)
 				ui.Text(c, tl("已登录")).FontSize(13).TextColor(pal.muted)
 				if name != "" {
-					rawText(c, name).FontSize(16).FontWeight(700).TextColor(pal.strong)
+					rawText(c, name).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong)
 				}
 				if ui.Button(c.Key(prefix+"-websign-logout"), tl("退出登录")).Disabled(p.logoutBusy).Clicked() {
 					a.pluginLogoutFor(p)

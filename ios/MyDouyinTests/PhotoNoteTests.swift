@@ -63,6 +63,19 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(nav.viewControllers.count, 2, "the note page takes the post page's place")
     }
 
+    func testBilibiliPostReadsCommentsFromItsOwnThread() async throws {
+        MockURLProtocol.reset()
+        MockURLProtocol.route("/api/v1/modes/bili/comments", 200, Data(#"{"items":[{"id":"c1","author":"读者","text":"好看"}],"total":1}"#.utf8))
+        let post = card(.bili, id: "dyn:5", extra: [
+            "kind": .string("dynamic"), "commentTarget": .string("comment:11:418184837"),
+        ])
+        let page = try await coreStore().media().comments(for: post, cursor: "")
+        XCTAssertEqual(page.items.map(\.text), ["好看"])
+        let sent = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/modes/bili/comments").last?.request.url)
+        XCTAssertEqual(URLComponents(url: sent, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value,
+                       "comment:11:418184837", "the core knows no thread by a dyn: id")
+    }
+
     // MARK: - Text
 
     func testCleanNoteBodyDropsTopicMarkupAndKeepsTopics() {
@@ -220,6 +233,176 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(view("note.commentButton", in: page)?.accessibilityValue, "26")
     }
 
+    /// 小红书's 文字大小 (#1450): chosen on its settings page, kept for the next run, and read by its notes alone.
+    func testTextSizeScalesTheNoteAndItsCommentsAndNothingElse() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PhotoNoteTextSize"))
+        defaults.removePersistentDomain(forName: "PhotoNoteTextSize")
+        defer { defaults.removePersistentDomain(forName: "PhotoNoteTextSize") }
+        let store = try coreStore(defaults: defaults)
+        serveNote()
+        let (nav, page) = openNote(store)
+        XCTAssertTrue(waitUntil { self.view("note.comment.c1", in: page) != nil })
+        func sizes() throws -> [String: CGFloat] {
+            var out: [String: CGFloat] = [:]
+            for text in ["春日穿搭", "今天的穿搭 #春日穿搭 #OOTD", "好看", "谢谢", "阿花", "回复"] {
+                out[text] = try XCTUnwrap(self.label(text, in: page.view), text).font.pointSize
+            }
+            return out
+        }
+        let usual = try sizes()
+        let picture = try XCTUnwrap(view("note.gallery", in: page)).bounds.size
+
+        XCTAssertTrue(xhs.hasSettingsPage)
+        let settings = PluginSettingsViewController(store: store, mode: xhs)
+        nav.pushViewController(settings, animated: false)
+        spin(0.3)
+        XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/modes/xhs/settings").isEmpty, "the plugin has no settings of its own to ask for")
+        func tap(_ id: String) throws { try XCTUnwrap(view(id, in: settings) as? UIControl).sendActions(for: .touchUpInside) }
+        for _ in 0..<5 { try tap("textSize.larger") }
+        XCTAssertEqual((view("textSize.value", in: settings) as? UILabel)?.text, "150%")
+        nav.popViewController(animated: false)
+        spin(0.3)
+
+        let larger = try sizes()
+        for text in ["春日穿搭", "今天的穿搭 #春日穿搭 #OOTD", "好看", "谢谢", "阿花"] {
+            XCTAssertEqual(larger[text]!, usual[text]! * 1.5, accuracy: 0.01, text)
+        }
+        XCTAssertEqual(larger["回复"], usual["回复"], "a button keeps its size")
+        XCTAssertEqual(try XCTUnwrap(view("note.gallery", in: page)).bounds.size, picture, "and so do the pictures")
+        page.view.layoutIfNeeded()
+        for text in ["春日穿搭", "今天的穿搭 #春日穿搭 #OOTD", "好看", "谢谢"] {
+            let label = try XCTUnwrap(label(text, in: page.view))
+            let needed = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+            XCTAssertEqual(label.numberOfLines, 0, text)
+            XCTAssertGreaterThanOrEqual(label.bounds.height + 0.5, needed.height, "\(text) is cut off")
+        }
+
+        let next = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        XCTAssertEqual(next.settings.textScale(for: xhs), 1.5, "kept for the next run")
+        for other in ["zhihu", "ins", "twitter", "bili"] {
+            XCTAssertEqual(next.settings.textScale(for: ModeID(rawValue: other)), 1, other)
+        }
+
+        nav.pushViewController(settings, animated: false)
+        spin(0.3)
+        for _ in 0..<9 { try tap("textSize.larger") }
+        XCTAssertFalse(try XCTUnwrap(view("textSize.larger", in: settings) as? UIControl).isEnabled, "the largest is 200%")
+        try tap("textSize.reset")
+        nav.popViewController(animated: false)
+        spin(0.3)
+        XCTAssertEqual(try sizes(), usual, "恢复默认")
+    }
+
+    /// 小红书's 首页缩放 (#1450): on an iPad's width larger cards come in fewer columns, their text grows with them, the
+    /// note being read stays on screen, and the size is kept for the next run.
+    func testBrowseSizeScalesTheHomeCardsAndTheirColumns() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PhotoNoteBrowseSize"))
+        defaults.removePersistentDomain(forName: "PhotoNoteBrowseSize")
+        defer { defaults.removePersistentDomain(forName: "PhotoNoteBrowseSize") }
+        let store = try coreStore(defaults: defaults)
+        MockURLProtocol.route("/api/v1/modes/xhs/channels", 200, Data(#"{"channels":[{"id":"home","title":"发现","kind":"grid"}]}"#.utf8))
+        let notes = (0..<40).map {
+            #"{"source":"xhs","id":"n\#($0)","title":"笔记\#($0)","author":"作者\#($0)","aspect":"3:4","extra":{"contentKind":"gallery","likeCount":\#(100 + $0)}}"#
+        }
+        MockURLProtocol.route("/api/v1/modes/xhs/feed", 200, Data(#"{"items":[\#(notes.joined(separator: ","))]}"#.utf8))
+        store.selectMode(xhs)
+        let browse = BrowseViewController(store: store, router: AppRouter(store: store))
+        let nav = UINavigationController(rootViewController: browse)
+        show(nav, size: CGSize(width: 834, height: 1194))
+        XCTAssertTrue(waitUntil { self.label("笔记0", in: browse.view) != nil })
+
+        func grid() throws -> UICollectionView {
+            var view: UIView? = label("笔记", startingIn: browse.view)
+            while let current = view, !(current is UICollectionView) { view = current.superview }
+            return try XCTUnwrap(view as? UICollectionView)
+        }
+        func columns() throws -> Int {
+            Set(try grid().visibleCells.filter { $0 is ShortVideoCardCell }.map { Int($0.frame.minX) }).count
+        }
+        func sizes() throws -> [CGFloat] {
+            try ["笔记0", "作者0", "100"].map { try XCTUnwrap(label($0, in: browse.view), $0).font.pointSize }
+        }
+        XCTAssertEqual(try columns(), 3)
+        let usual = try sizes()
+
+        let settings = PluginSettingsViewController(store: store, mode: xhs)
+        func setSize(_ taps: [String]) throws {
+            nav.pushViewController(settings, animated: false)
+            spin(0.3)
+            for id in taps { try XCTUnwrap(view(id, in: settings) as? UIControl).sendActions(for: .touchUpInside) }
+            nav.popViewController(animated: false)
+            spin(0.3)
+        }
+        try setSize(["browseSize.larger"])
+        XCTAssertEqual(try sizes()[0], usual[0] * 1.1, accuracy: 0.01, "the first step already shows")
+        try setSize(Array(repeating: "browseSize.larger", count: 4))
+        XCTAssertEqual(try columns(), 2)
+        for (larger, usual) in zip(try sizes(), usual) { XCTAssertEqual(larger, usual * 1.5, accuracy: 0.01) }
+        XCTAssertEqual(store.settings.textScale(for: xhs), 1, "the notes' own text size is another setting")
+        for case let cell as ShortVideoCardCell in try grid().visibleCells {
+            cell.layoutIfNeeded()
+            for case let text as UILabel in cell.contentView.subviews {
+                XCTAssertGreaterThanOrEqual(text.bounds.height + 0.5, text.intrinsicContentSize.height, "\(text.text ?? "") is cut off")
+                XCTAssertLessThanOrEqual(text.frame.maxY, cell.bounds.height + 0.5)
+            }
+        }
+
+        let list = try grid()
+        list.setContentOffset(CGPoint(x: 0, y: 2_000), animated: false)
+        spin(0.2)
+        let top = list.contentOffset.y + list.contentInset.top
+        let reading = try XCTUnwrap(list.indexPathsForVisibleItems.sorted().first {
+            (list.layoutAttributesForItem(at: $0)?.frame.maxY ?? 0) > top
+        })
+        try setSize(["browseSize.reset"])
+        XCTAssertEqual(try columns(), 3, "恢复默认")
+        XCTAssertTrue(list.indexPathsForVisibleItems.contains(reading), "the note at the top is still on screen")
+        list.setContentOffset(CGPoint(x: 0, y: -list.contentInset.top), animated: false)
+        spin(0.2)
+        XCTAssertEqual(try sizes(), usual)
+
+        store.settings.xhsBrowsePercent = 150
+        let next = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        XCTAssertEqual(next.settings.browseScale(for: xhs), 1.5, "kept for the next run")
+        XCTAssertEqual(next.settings.browseScale(for: .bili), 1)
+    }
+
+    /// A video note opens the player page: its title and the comments beside it follow the size too, another site's do not.
+    func testTextSizeReachesAVideoNoteAndNoOtherSitesVideo() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PhotoNoteTextSize"))
+        defaults.removePersistentDomain(forName: "PhotoNoteTextSize")
+        defer { defaults.removePersistentDomain(forName: "PhotoNoteTextSize") }
+        let store = try coreStore(defaults: defaults)
+        store.settings.xhsTextPercent = 200
+        for (source, scale) in [(xhs, 2.0), (ModeID.bili, 1.0)] {
+            serveNote(on: source)
+            let video = card(source, id: "n1", title: "海边两日游", author: "小红", authorId: "u1")
+            let page = LongPlayerViewController(
+                card: video, episodeIndex: 0, multiLive: false, store: store, router: AppRouter(store: store), initialTab: 1
+            )
+            show(page)
+            XCTAssertTrue(waitUntil { self.label("好看", in: page.view) != nil }, "\(source)")
+            XCTAssertEqual(try XCTUnwrap(label("好看", in: page.view)).font.pointSize, 15 * scale, accuracy: 0.01, "\(source)")
+            let titles = labels("海边两日游", in: page.view).map(\.font.pointSize)
+            XCTAssertTrue(titles.contains { abs($0 - 16.5 * scale) < 0.01 }, "\(source) \(titles)")
+        }
+    }
+
+    private func labels(_ text: String, in root: UIView) -> [UILabel] {
+        let own = (root as? UILabel).flatMap { ($0.attributedText?.string ?? $0.text) == text ? $0 : nil }
+        return (own.map { [$0] } ?? []) + root.subviews.flatMap { labels(text, in: $0) }
+    }
+
+    private func label(_ text: String, in root: UIView) -> UILabel? {
+        if let label = root as? UILabel, (label.attributedText?.string ?? label.text) == text { return label }
+        return root.subviews.lazy.compactMap { self.label(text, in: $0) }.first
+    }
+
+    private func label(_ prefix: String, startingIn root: UIView) -> UILabel? {
+        if let label = root as? UILabel, label.text?.hasPrefix(prefix) == true { return label }
+        return root.subviews.lazy.compactMap { self.label(prefix, startingIn: $0) }.first
+    }
+
     func testNoCommentsInvitesTheFirstOne() throws {
         let store = try coreStore()
         serveNote(commentsJSON: #"{"items":[],"nextCursor":"","hasMore":false,"canPost":true}"#, commentCount: 0)
@@ -230,24 +413,24 @@ final class PhotoNoteTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func coreStore() throws -> AppStore {
+    private func coreStore(defaults: UserDefaults = .standard) throws -> AppStore {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockURLProtocol.self]
         let client = try CoreClient(
             endpoint: CoreEndpoint(apiBaseUrl: "http://127.0.0.1:43210", token: "test-token"),
             configuration: configuration
         )
-        let store = AppStore(repository: MockMediaRepository.shared)
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
         store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
         return store
     }
 
     /// The core's detail of note n1 (with the series fields a plugin also sends) and its first comment page.
-    private func serveNote(images: Int = 3, commentsJSON: String? = nil, commentCount: Int = 25) {
+    private func serveNote(on source: ModeID = "xhs", images: Int = 3, commentsJSON: String? = nil, commentCount: Int = 25) {
         let urls = (0..<images).map { "\"https://ci.example/\($0).jpg\"" }.joined(separator: ",")
         let blocks = (0..<images).map { #"{"kind":"image","imageIndex":\#($0),"ratio":0.75}"# }.joined(separator: ",")
-        MockURLProtocol.route("/api/v1/modes/xhs/detail", 200, Data("""
-        {"card":{"source":"xhs","id":"n1","title":"春日穿搭","author":"小红","authorId":"u1","aspect":"3:4",
+        MockURLProtocol.route("/api/v1/modes/\(source.rawValue)/detail", 200, Data("""
+        {"card":{"source":"\(source.rawValue)","id":"n1","title":"春日穿搭","author":"小红","authorId":"u1","aspect":"3:4",
           "extra":{"contentKind":"gallery","authorToken":"tk","likeCount":9,"collectCount":3,"commentCount":\(commentCount),
                    "liked":false,"pubTime":"3天前","location":"上海"}},
          "postBody":{"title":"春日穿搭","images":[\(urls)],
@@ -256,7 +439,7 @@ final class PhotoNoteTests: XCTestCase {
          "routes":[{"id":"r","name":"线路","episodes":[{"id":"n1","title":"1"}]}],
          "canCollect":true,"collected":false,"canFollow":true,"followed":false}
         """.utf8))
-        MockURLProtocol.route("/api/v1/modes/xhs/comments", 200, Data((commentsJSON ?? """
+        MockURLProtocol.route("/api/v1/modes/\(source.rawValue)/comments", 200, Data((commentsJSON ?? """
         {"items":[{"id":"c1","author":"阿花","text":"好看","timeText":"2026-12-02 10:00","location":"北京","likeCount":5,"replyCount":3,
                    "replies":[{"id":"r1","author":"小红","text":"谢谢","timeText":"2026-12-02 11:00"}]},
                   {"id":"c2","author":"阿草","text":"求链接"}],
@@ -273,14 +456,14 @@ final class PhotoNoteTests: XCTestCase {
         return (nav, page)
     }
 
-    private func show(_ root: UIViewController) {
+    private func show(_ root: UIViewController, size: CGSize = CGSize(width: 402, height: 874)) {
         // A window joins the host app's scene, or UIKit never puts it on screen nor runs a push.
         let window: UIWindow
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
             window = UIWindow(windowScene: scene)
-            window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+            window.frame = CGRect(origin: .zero, size: size)
         } else {
-            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+            window = UIWindow(frame: CGRect(origin: .zero, size: size))
         }
         window.rootViewController = root
         window.makeKeyAndVisible()

@@ -229,7 +229,7 @@ func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string,
 	ui.Column(c.Key(key)).Padding(10, 12).Gap(8).Radius(12).
 		Background(pal.popover).Border(1, pal.cardBorder).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("选择收藏夹")).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("选择收藏夹")).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.strong).Grow(1)
 			refBtn := ui.ButtonBase(c.Key(key+"-refresh")).Height(24).PaddingX(8).Radius(6).Center().
 				FocusRing(false).Disabled(p.wf.boardsBusy).Background(pal.pillBg).Border(1, pal.pillBorder).Label(tl("刷新收藏夹"))
 			refBtn.Children(func() {
@@ -251,7 +251,7 @@ func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string,
 			defBtn := ui.ButtonBase(c.Key(key+"-default")).Height(28).PaddingX(10).Radius(8).Center().
 				FocusRing(false).Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45)).Label(tl("默认收藏"))
 			defBtn.Children(func() {
-				ui.Text(c, tl("默认收藏")).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+				ui.Text(c, tl("默认收藏")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine()
 			})
 			if defBtn.Clicked() {
 				a.pluginCollectToBoard(p, st, workID, "", "")
@@ -293,9 +293,11 @@ func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string,
 // no background of its own, only its panel and an image note's side do.
 //
 // Browsing as one does on the site: Esc, ✕ or a press beside the card goes
-// back to the notes; ↑/↓, the ︿/﹀ buttons, or the wheel over an image note
-// step to the note before or after in the list it was opened from.
-func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, dark bool, media func()) {
+// back to the notes; ↑/↓ and the ︿/﹀ buttons step to the note before or after
+// in the list it was opened from, as does the wheel past an image note's
+// pictures. g is the image note, nil for a video.
+func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, g *pluginGallery, media func()) {
+	dark := g == nil
 	winW, _ := a.roomSize(c)
 	width := winW - a.pageLeft() - 48
 	panelW := min(float32(pluginNotePanelW), max(320, width*0.36))
@@ -334,7 +336,7 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 			if dark { // the video stage fills it, and paints its own black
 				m.Column().AlignItems(ui.Stretch)
 			} else {
-				m.Center().Background(pal.well).HandleInput(a.pluginNoteStageWheel(p, card.ID))
+				m.Center().Background(pal.well).HandleInput(a.pluginNoteStageWheel(p, card.ID, g))
 			}
 			m.Children(func() {
 				media()
@@ -430,10 +432,47 @@ func (a *app) pluginNoteStep(p *pluginApp, workID string, delta int) {
 	a.pluginOpenCardFor(p, card)
 }
 
-// pluginNoteWheel steps notes by the wheel over an image note: one notch,
-// or a trackpad swipe past a threshold, is one note, and the swipe's
-// momentum steps no further.
-func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) bool {
+// wheelTurnGap is how long the wheel rests between two turns of it.
+const wheelTurnGap = 600 * time.Millisecond
+
+// wheelTurn counts the wheel out in steps: one notch, or a trackpad swipe
+// past a threshold, is one, the next no sooner than wait after it, and a
+// swipe's momentum steps no further.
+type wheelTurn struct {
+	acc      float32
+	at       time.Time // the last step
+	last     time.Time // the last event
+	pictures bool      // this turn, with no wheelTurnGap in it, has stepped a picture
+}
+
+func (w *wheelTurn) step(ev ui.InputEvent, now time.Time, wait time.Duration) int {
+	if now.Sub(w.last) >= wheelTurnGap {
+		w.pictures = false
+	}
+	w.last = now
+	if ev.Momentum || now.Sub(w.at) < wait {
+		return 0
+	}
+	if w.acc += ev.DY; ev.Precise && w.acc <= 80 && w.acc >= -80 {
+		return 0
+	}
+	delta := onOff(w.acc > 0, 1, -1)
+	w.acc, w.at = 0, now
+	return delta
+}
+
+// noteWheelWait and pictureWheelWait are the least time between two steps of
+// the wheel, to another note or video, and to another picture of a note.
+const noteWheelWait = 450 * time.Millisecond
+
+func pictureWheelWait(ev ui.InputEvent) time.Duration {
+	return onOff(ev.Precise, noteWheelWait, 200*time.Millisecond)
+}
+
+// pluginNoteWheel steps the pictures of g by the wheel (#1463), and notes
+// where g has no more that way. g is nil over a video. The turn that went
+// through the pictures stops at the last: the next one leaves the note.
+func (a *app) pluginNoteWheel(p *pluginApp, workID string, g *pluginGallery) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
 		if a.windowWheel(ev) {
 			return true
@@ -441,14 +480,18 @@ func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) b
 		if ev.Kind != ui.InputScroll || ev.DY == 0 {
 			return false
 		}
-		if ev.Momentum || a.clockNow().Sub(p.wf.wheelAt) < 450*time.Millisecond {
+		w, wait := &p.wf.wheel, noteWheelWait
+		if g != nil && len(g.images) > 1 {
+			wait = pictureWheelWait(ev)
+		}
+		delta := w.step(ev, a.clockNow(), wait)
+		if delta == 0 {
 			return true
 		}
-		p.wf.wheelAcc += ev.DY
-		if !ev.Precise || p.wf.wheelAcc > 80 || p.wf.wheelAcc < -80 {
-			delta := onOff(p.wf.wheelAcc > 0, 1, -1)
-			p.wf.wheelAcc = 0
-			p.wf.wheelAt = a.clockNow()
+		if g != nil && g.index+delta >= 0 && g.index+delta < len(g.images) {
+			g.index += delta
+			w.pictures = true
+		} else if !w.pictures {
 			a.pluginNoteStep(p, workID, delta)
 		}
 		return true
@@ -497,7 +540,7 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 					b.Background(onOff(b.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 				}
 				b.Children(func() {
-					ui.Text(c, tl(label)).FontSize(15).FontWeight(600).TextColor(onOff(following, pal.muted, white))
+					ui.Text(c, tl(label)).FontSize(15).FontWeight(boldWeight(600)).TextColor(onOff(following, pal.muted, white))
 				})
 				if b.Clicked() {
 					a.pluginInteract(p, st, card.ID, plugin.InteractFollow)
@@ -536,7 +579,11 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 			}
 		})
 
-		a.pluginNoteFooter(c, p, key+"-foot", card.ID, cm, st)
+		title := card.Title
+		if detail != nil {
+			title = pluginFirstNonEmpty(detail.Card.Title, title)
+		}
+		a.pluginNoteFooter(c, p, key+"-foot", card.ID, title, cm, st)
 	})
 }
 
@@ -585,12 +632,14 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 		for i, u := range it.Images {
 			b := ui.ButtonBase(c.Key(fmt.Sprintf("%s-pic:%d", key, i))).Size(side, side).Radius(8).Clip().
 				Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看评论图片"))
+			picKey := fmt.Sprintf("@cmimg:%s:%d", it.ID, i)
 			b.Children(func() {
-				if bmp := p.img.getKeyed(fmt.Sprintf("@cmimg:%s:%d", it.ID, i), u, 320); bmp != nil {
+				if bmp := p.img.getKeyed(picKey, u, 320); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
 				}
+				pictureFailed(c, p.img, picKey, pal.muted)
 			})
-			if b.Clicked() {
+			if b.Clicked() && !retryPicture(p.img, picKey) {
 				a.openPicViewer(p.img, pics, i)
 				if pluginIsFeed(p) {
 					a.picViewer.fullEdge = photoEdge
@@ -675,7 +724,7 @@ func (a *app) pluginNoteCommentBody(c *ui.Context, p *pluginApp, cm *pluginComme
 		})
 		if it.IsAuthor {
 			ui.Box(c).Radius(8).PaddingX(6).Height(16).Center().Background(pal.accent.Alpha(0.12)).Children(func() {
-				ui.Text(c, tl("作者")).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
+				ui.Text(c, tl("作者")).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(pal.accent)
 			})
 		}
 	})
@@ -759,7 +808,7 @@ func (a *app) pluginNoteReplies(c *ui.Context, p *pluginApp, cm *pluginComments,
 
 // pluginNoteFooter is the bar at the panel's foot: 说点什么 opening the
 // comment box, and ♡, ☆ and 💬 with their counts.
-func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, cm *pluginComments, st *pluginNoteState) {
+func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID, title string, cm *pluginComments, st *pluginNoteState) {
 	_, canPost := p.commentsPoster()
 	if cm != nil && (cm.wantFocus || cm.replyTo != "") {
 		cm.composing = true
@@ -885,6 +934,15 @@ func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, 
 					cm.wantFocus = true
 				}
 			}, nil)
+			if link := xhsNoteURL(workID); link != "" {
+				// The icon alone, as on the site: a word beside it leaves 说点什么 no room.
+				b := ui.ButtonBase(c.Key(key + "-share")).FocusRing(false).Label(tl("分享")).Tooltip(tl("分享：复制笔记链接")).
+					ContextMenu(func(m *ui.Menu) { a.noteShareMenu(m, link, title) })
+				b.Children(func() { ui.Icon(c, iconShare).Size(22, 22).TextColor(onOff(b.Hovered(), pal.accent, pal.text)) })
+				if b.Clicked() {
+					a.copyNoteLink(link, "")
+				}
+			}
 		})
 	})
 }
@@ -910,7 +968,7 @@ func (a *app) pluginNoteComposer(c *ui.Context, p *pluginApp, key string, cm *pl
 		send := ui.ButtonBase(c.Key(key + "-send")).Height(40).PaddingX(18).Radius(20).Center().FocusRing(false).
 			Label(tl("发送")).Disabled(cm.sending || strings.TrimSpace(cm.draft) == "")
 		send.Background(onOff(strings.TrimSpace(cm.draft) == "", pal.accent.Alpha(0.45), pal.accent)).Children(func() {
-			ui.Text(c, tl(onOff(cm.sending, "…", "发送"))).FontSize(14).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(onOff(cm.sending, "…", "发送"))).FontSize(14).FontWeight(boldWeight(600)).TextColor(white)
 		})
 		if send.Clicked() {
 			a.pluginPostComment(p, cm)

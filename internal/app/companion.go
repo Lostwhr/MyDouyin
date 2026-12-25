@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/bili"
+	"douyin/internal/comic"
 	"douyin/internal/companion"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
@@ -221,18 +222,18 @@ func (a *app) companionStatusPill() (string, bool) {
 
 func (a *app) companionHandlers() companion.Handlers {
 	return companion.Handlers{
-		Export:        a.companionExport,
-		History:       a.hub,
-		Hongguo:       a.companionHongguoSync,
+		Export:  a.companionExport,
+		History: a.hub,
+		Hongguo: a.companionHongguoSync,
 		HistorySynced: func() {
 			a.post(func() {
 				a.hubRev++
 				a.hgTakeSyncedHistory()
 			})
 		},
-		YTPrepare:     a.companionYT,
-		WebEval:       a.companionWebEval,
-		EngineURL:     a.companionEngine,
+		YTPrepare: a.companionYT,
+		WebEval:   a.companionWebEval,
+		EngineURL: a.companionEngine,
 	}
 }
 
@@ -333,6 +334,8 @@ func companionExportWithPlugins(_ context.Context, parts []string, extraPluginID
 			addFile(rel)
 		}
 		switch part {
+		case companion.PartComic:
+			out.Files = append(out.Files, comic.SyncFiles(filepath.Join(root, "Douyin"))...)
 		case companion.PartConfig:
 			for _, id := range extraPluginIDs {
 				if cleanID := sanitizePluginFileID(id); cleanID != "" {

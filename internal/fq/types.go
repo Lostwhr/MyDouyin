@@ -167,6 +167,29 @@ func normalizeSourceID(sourceID string) string {
 	return s
 }
 
+const bookRefPrefix = "src:"
+
+// BookRef names a book of any source in one ID, as the watch history and the
+// phones have it: 番茄's own stay plain, others are src:<sourceID>:<bookID>.
+func BookRef(sourceID, bookID string) string {
+	bookID = strings.TrimSpace(bookID)
+	if bookID == "" || isBuiltinSource(sourceID) {
+		return bookID
+	}
+	return bookRefPrefix + normalizeSourceID(sourceID) + ":" + bookID
+}
+
+// ParseBookRef reverses BookRef.
+func ParseBookRef(ref string) (sourceID, bookID string) {
+	ref = strings.TrimSpace(ref)
+	if rest, ok := strings.CutPrefix(ref, bookRefPrefix); ok {
+		if src, id, ok := strings.Cut(rest, ":"); ok && src != "" && id != "" {
+			return src, id
+		}
+	}
+	return BuiltinSourceID, ref
+}
+
 func isBuiltinSource(sourceID string) bool {
 	return normalizeSourceID(sourceID) == BuiltinSourceID
 }
@@ -253,6 +276,7 @@ type Directory struct {
 	FetchedAt      time.Time     `json:"fetched_at,omitempty"`
 	Cached         bool          `json:"cached,omitempty"`
 	SourceName     string        `json:"source_name,omitempty"`
+	Format         int           `json:"format,omitempty"` // sourcePagesFormat from a custom source
 }
 
 // ChapterContent holds sanitized plain-text paragraphs for a single chapter.
@@ -383,6 +407,12 @@ type CloudProgressUpload struct {
 	ReadAt         time.Time
 }
 
+// ShelfGroup records Fanqie membership. An empty ID means ungrouped, a nil group means unknown.
+type ShelfGroup struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
 // ShelfItem tracks bookshelf membership and reading progress for one book.
 type ShelfItem struct {
 	BookID         string         `json:"book_id"`
@@ -393,12 +423,16 @@ type ShelfItem struct {
 	Category       string         `json:"category,omitempty"`
 	Score          string         `json:"score,omitempty"`
 	ChapterTotal   int            `json:"chapter_total,omitempty"`
+	HasUpdate      bool           `json:"has_update,omitempty"`
+	Finished       bool           `json:"finished,omitempty"`
 	LastItemID     string         `json:"last_item_id,omitempty"`
 	LastTitle      string         `json:"last_title,omitempty"`
 	LastOrder      int            `json:"last_order,omitempty"`
 	ParagraphIndex int            `json:"paragraph_index,omitempty"`
 	ScrollOffset   float64        `json:"scroll_offset,omitempty"`
 	InShelf        bool           `json:"in_shelf"`
+	Group          *ShelfGroup    `json:"group,omitempty"`
+	RecentHidden   bool           `json:"recent_hidden,omitempty"`
 	AddedAt        time.Time      `json:"added_at,omitempty"`
 	UpdatedAt      time.Time      `json:"updated_at,omitempty"`
 	LastReadAt     time.Time      `json:"last_read_at,omitempty"`

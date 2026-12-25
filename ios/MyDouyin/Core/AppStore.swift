@@ -81,7 +81,9 @@ final class AppStore {
     private var recoveryTaskForced = false
     private var eventStream: CoreEventStream?
     private var eventTask: Task<Void, Never>?
-    private var bridge: NativeReverseBridge?
+    private(set) var bridge: NativeReverseBridge?
+    /// The page the user is signing in to Douyin on, until it hands its login to the core or closes (#1455).
+    private weak var douyinSignInPage: UIViewController?
     private var eventsConnectedBefore = false
     private var hongguoSyncTask: Task<Void, Never>?
     private var lastHongguoSync: Date?
@@ -207,9 +209,7 @@ final class AppStore {
         do {
             let client = try makeCoreClient(endpoint: endpoint)
             let repository = CoreMediaRepository(client: client)
-            let bridge = NativeReverseBridge(client: client)
-            bridge.start()
-            self.bridge = bridge
+            startBridge(client: client)
             startEvents(client: client)
             attachCore(state: state, client: client, repository: repository)
             postBootRefreshTask?.cancel()
@@ -395,9 +395,7 @@ final class AppStore {
                 let client = try makeCoreClient(endpoint: nextEndpoint)
                 let repository = CoreMediaRepository(client: client)
                 stopCoreSockets()
-                let bridge = NativeReverseBridge(client: client)
-                bridge.start()
-                self.bridge = bridge
+                startBridge(client: client)
                 startEvents(client: client)
                 attachCore(state: nextState, client: client, repository: repository)
                 NotificationCenter.default.post(name: .myDouyinCoreDidRecover, object: self)
@@ -415,6 +413,13 @@ final class AppStore {
             NotificationCenter.default.post(name: .myDouyinCoreDidRecover, object: self)
         }
         return true
+    }
+
+    private func startBridge(client: CoreClient) {
+        let bridge = NativeReverseBridge(client: client, defaults: defaults)
+        bridge.signingInToDouyin = { [weak self] in self?.douyinSignInPage != nil }
+        bridge.start()
+        self.bridge = bridge
     }
 
     private func stopCoreSockets() {
@@ -739,6 +744,8 @@ final class AppStore {
         static let readerPaperTheme = "MyDouyin.local.readerPaperTheme"
         static let readerFontSize = "MyDouyin.local.readerFontSize"
         static let readerAutoScrollWPM = "MyDouyin.local.readerAutoScrollWPM"
+        static let xhsTextPercent = "MyDouyin.local.xhsTextPercent"
+        static let xhsBrowsePercent = "MyDouyin.local.xhsBrowsePercent"
         static let hongguoCompactList = "MyDouyin.local.hongguoCompactList"
         static let launchMode = "MyDouyin.local.launchMode"
         static let launchChannels = "MyDouyin.local.launchChannels"
@@ -760,6 +767,12 @@ final class AppStore {
             settings.readerFontSize = CGFloat(defaults.double(forKey: LocalSettingsKey.readerFontSize))
         }
         settings.readerAutoScrollWPM = defaults.integer(forKey: LocalSettingsKey.readerAutoScrollWPM)
+        if let percent = defaults.object(forKey: LocalSettingsKey.xhsTextPercent) as? Int, AppSettings.xhsTextPercents.contains(percent) {
+            settings.xhsTextPercent = percent
+        }
+        if let percent = defaults.object(forKey: LocalSettingsKey.xhsBrowsePercent) as? Int, AppSettings.xhsBrowsePercents.contains(percent) {
+            settings.xhsBrowsePercent = percent
+        }
         return settings
     }
 
@@ -768,6 +781,8 @@ final class AppStore {
         defaults.set(settings.readerPaperTheme.rawValue, forKey: LocalSettingsKey.readerPaperTheme)
         defaults.set(Double(settings.readerFontSize), forKey: LocalSettingsKey.readerFontSize)
         defaults.set(settings.readerAutoScrollWPM, forKey: LocalSettingsKey.readerAutoScrollWPM)
+        defaults.set(settings.xhsTextPercent, forKey: LocalSettingsKey.xhsTextPercent)
+        defaults.set(settings.xhsBrowsePercent, forKey: LocalSettingsKey.xhsBrowsePercent)
     }
 
     // MARK: - Modes & channels
@@ -852,6 +867,15 @@ final class AppStore {
         guard douyinChannelCatalog.contains(where: { !hidden.contains($0.id) }) else { return false }
         settings.hiddenDouyinChannels = hidden
         return true
+    }
+
+    /// 屏蔽作者 (#1373): 推荐 and App 推荐 leave the author's videos out from now on. Throws, blocking no one,
+    /// when the core does not take it.
+    func blockDouyinAuthor(of card: MediaCard) async throws {
+        if coreSettingsBase == nil { applyCoreSettings(try await client().settings()) }
+        settings.douyinBlockedAuthors.removeAll { $0.secUid == card.authorId }
+        settings.douyinBlockedAuthors.append(CoreBlockedAuthor(secUid: card.authorId, name: card.author))
+        try await saveSettingsToCore()
     }
 
     /// Every MyLive tab returned by the core/repository before local hiding.
@@ -976,8 +1000,12 @@ final class AppStore {
                 ChannelTab(id: "douyu", title: "斗鱼", kind: .live),
                 ChannelTab(id: "bilibili", title: "B站", kind: .live),
                 ChannelTab(id: "douyin", title: "抖音", kind: .live),
+                ChannelTab(id: "twitch", title: "Twitch", kind: .live),
+                ChannelTab(id: "rec_huya", title: "虎牙热门", kind: .live),
+                ChannelTab(id: "rec_douyu", title: "斗鱼热门", kind: .live),
                 ChannelTab(id: "rec_bili", title: "B站热门", kind: .live),
                 ChannelTab(id: "rec_dy", title: "抖音热门", kind: .live),
+                ChannelTab(id: "rec_twitch", title: "Twitch热门", kind: .live),
             ]
         case .fanqie:
             return [
@@ -1085,6 +1113,28 @@ final class AppStore {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: fileURL, options: .atomic)
         }
+    }
+
+    /// Takes cards out of the first page a cold start shows before the core answers, or the video just
+    /// hidden would open the feed again (#1373).
+    func dropCachedCards(mode: ModeID, channelId: String, where gone: (MediaCard) -> Bool) {
+        guard let cached = cachedFeedSnapshot(mode: mode, channelId: channelId) else { return }
+        let snap = cached.snapshot
+        let items = snap.gridItems.filter { !gone($0) }
+        guard items.count != snap.gridItems.count else { return }
+        guard !items.isEmpty else {
+            let key = Self.feedSnapshotKey(mode: mode, channelId: channelId)
+            feedSnapshotCache[key] = nil
+            if let dir = feedCacheDirectory { try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(key).json")) }
+            return
+        }
+        saveFeedSnapshot(PagedFeedResult(
+            snapshot: FeedSnapshot(
+                mode: snap.mode, channelId: snap.channelId, hero: snap.hero, filterChips: snap.filterChips,
+                shelves: snap.shelves, gridItems: items
+            ),
+            filters: cached.filters, nextCursor: cached.nextCursor, hasMore: cached.hasMore
+        ), mode: mode, channelId: channelId)
     }
 
     func clearFeedSnapshots() {
@@ -1362,8 +1412,8 @@ final class AppStore {
         NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
     }
 
-    func activeChannelId(for mode: ModeID) -> String {
-        let tabs = channels(for: mode)
+    func activeChannelId(for mode: ModeID, among visibleTabs: [ChannelTab]? = nil) -> String {
+        let tabs = visibleTabs ?? channels(for: mode)
         if let saved = selectedChannelByMode[mode], tabs.isEmpty || tabs.contains(where: { $0.id == saved }) {
             return saved
         }
@@ -1457,16 +1507,28 @@ final class AppStore {
 
     // MARK: - Accounts
 
+    /// Notes that `page` is up for the user to sign in to `mode`; `endSignIn` when it is done.
+    func beginSignIn(to mode: ModeID, on page: UIViewController) {
+        if mode == .douyin { douyinSignInPage = page }
+    }
+
+    func endSignIn(on page: UIViewController) {
+        if douyinSignInPage === page { douyinSignInPage = nil }
+    }
+
     /// POST /api/v1/auth/{mode}/logout, then the new login state.
     func logout(_ mode: ModeID) async throws {
         try await client().logout(mode: mode)
+        if mode == .douyin { bridge?.forgetDouyinLogin() }
         await refreshModeStatuses()
     }
 
     /// Hands cookies to the mode (POST /api/v1/auth/{mode}/import), then the new login state.
     @discardableResult
     func importCookies(_ cookies: [CoreCookie], for mode: ModeID) async throws -> CoreAuthState {
-        let state = try await client().importAuth(mode: mode, payload: cookies)
+        let client = try await client()
+        if mode == .douyin { await bridge?.importingDouyinLogin(cookies) }
+        let state = try await client.importAuth(mode: mode, payload: cookies)
         await refreshModeStatuses()
         return state
     }

@@ -22,7 +22,6 @@ import (
 const (
 	pluginCookieWebPollInterval       = 1200 * time.Millisecond
 	pluginCookieWebMaxAutoAuthRetries = 3
-	pluginClipboardSenseDelay         = 1200 * time.Millisecond
 	pluginMaxCookieFileBytes          = 2 << 20 // 2 MiB
 )
 
@@ -81,11 +80,9 @@ type pluginCookieWebLogin struct {
 	scanNow     chan struct{}
 	wakeNow     chan struct{}
 
-	clipCheckedAt time.Time
-	clipRaw       string
-	clipCookie    string
-	clipSummary   string
-	clipDetected  bool
+	clipCookie   string
+	clipSummary  string
+	clipDetected bool
 }
 
 // pluginSupportsCookieWebLogin reports whether m is a cookie_auth plugin that
@@ -119,14 +116,27 @@ func (a *app) pluginDefaultCookieAuthTab() pluginCookieAuthTab {
 // Chrome UA override), Firefox ESR on Windows WebView2 (ytVerifyPageOptions),
 // and no injected preload scripts so Google/Apple OAuth run in a pristine
 // browser context.
-func pluginCookieWebPageOptions(opts mygo.PageOptions, goos string) mygo.PageOptions {
+// A plugin's own userAgent (manifest network.userAgent) replaces both.
+func pluginCookieWebPageOptions(opts mygo.PageOptions, goos, userAgent string) mygo.PageOptions {
 	opts.UserAgent = ""
 	opts.PreloadScript = ""
 	opts.PreloadAllFrames = false
+	if userAgent != "" {
+		return pluginUserAgentPageOptions(opts, userAgent)
+	}
 	if goos == "darwin" {
 		opts.UserAgentSuffix = safariUA
 	}
 	return ytVerifyPageOptions(opts, goos)
+}
+
+// pluginUserAgentPageOptions gives a plugin's login page exactly the user agent
+// of the plugin's requests, when its manifest sets one (network.userAgent).
+func pluginUserAgentPageOptions(opts mygo.PageOptions, userAgent string) mygo.PageOptions {
+	if userAgent != "" {
+		opts.UserAgent, opts.UserAgentSuffix = userAgent, ""
+	}
+	return opts
 }
 
 func (p *pluginApp) closeCookieWebLogin() {
@@ -164,8 +174,6 @@ func (a *app) pluginOpenCookieWebAuth(p *pluginApp) {
 	p.authOpen = true
 	p.authErr = ""
 	p.cookieWeb.relogin = false
-	p.cookieWeb.clipCheckedAt = time.Time{}
-	p.cookieWeb.clipRaw = ""
 	p.cookieWeb.clipCookie = ""
 	p.cookieWeb.clipSummary = ""
 	p.cookieWeb.clipDetected = false
@@ -198,7 +206,6 @@ func (a *app) pluginSwitchCookieAuthTab(p *pluginApp, tab pluginCookieAuthTab) {
 		return
 	}
 	p.closeCookieWebLogin()
-	p.cookieWeb.clipCheckedAt = time.Time{}
 }
 
 func pluginHostMatchesAllowed(host string, allowed []string) bool {
@@ -392,8 +399,8 @@ func (a *app) pluginClearCookieWebSessions(p *pluginApp) {
 		return
 	}
 	sessions := []*mygo.Session{mygo.NewSession("plugin-cookie-login-" + p.id)}
-	if a.overseas.session != nil {
-		sessions = append(sessions, a.overseas.session)
+	if a.hostApp().overseas.session != nil {
+		sessions = append(sessions, a.hostApp().overseas.session)
 	}
 	for _, s := range sessions {
 		for _, dom := range domains {
@@ -569,13 +576,25 @@ func (a *app) pluginOpenCookieWebLogin(p *pluginApp) {
 		return
 	}
 
+	// The first proxied page copies cookies and can run a nested event loop.
+	st.status = "正在准备网页登录…"
+	gen := st.gen
+	a.post(func() {
+		if !a.quitting && a.pluginAlive(p) && p.authOpen && st.gen == gen && st.tab == pluginCookieTabWeb {
+			a.pluginCreateCookieWebLogin(p, gen)
+		}
+	})
+}
+
+func (a *app) pluginCreateCookieWebLogin(p *pluginApp, gen int) {
+	st := &p.cookieWeb
 	loginURL := strings.TrimSpace(p.manifest.Network.LoginURL)
 	domains := pluginCookieWebDomains(p.manifest)
 
 	var pageOpts mygo.PageOptions
 	var webSess *mygo.Session
-	if a.overseas.upstream != nil && !p.manifest.DefaultDirect(a.proxyURL) {
-		if opts, oerr := a.overseas.pageOptions(); oerr == nil && opts.Session != nil {
+	if a.hostApp().overseas.upstream != nil && !p.manifest.DefaultDirect(a.proxyURL) {
+		if opts, oerr := a.hostApp().overseas.pageOptions(); oerr == nil && opts.Session != nil {
 			pageOpts = opts
 			webSess = opts.Session
 		}
@@ -584,16 +603,22 @@ func (a *app) pluginOpenCookieWebLogin(p *pluginApp) {
 		webSess = mygo.NewSession("plugin-cookie-login-" + p.id)
 		pageOpts.Session = webSess
 	}
-	pageOpts = pluginCookieWebPageOptions(pageOpts, runtime.GOOS)
+	pageOpts = pluginCookieWebPageOptions(pageOpts, runtime.GOOS, p.manifest.Network.UserAgent)
 	bgColor := onOff(pal.dark, "#16181c", "#ffffff")
 
 	// Create at about:blank first so WebKit attaches webSess's WKWebsiteDataStore
 	// before any cookie clearing or snapshotting runs.
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL:             "about:blank",
 		Page:            pageOpts,
 		BackgroundColor: bgColor,
 	})
+	if a.quitting || !p.authOpen || st.gen != gen || !a.pluginAlive(p) {
+		if v != nil {
+			v.Destroy()
+		}
+		return
+	}
 	if err != nil {
 		st.status = "打开内置网页登录失败，请切换至「导入凭证」"
 		st.errText = err.Error()
@@ -615,7 +640,6 @@ func (a *app) pluginOpenCookieWebLogin(p *pluginApp) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	st.cancel = cancel
-	gen := st.gen
 	live := func() bool {
 		return ctx.Err() == nil && a.pluginAlive(p) && p.cookieWeb.gen == gen && p.authOpen && p.cookieWeb.tab == pluginCookieTabWeb
 	}
@@ -843,7 +867,6 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 		p.cookieWeb.tab = a.pluginDefaultCookieAuthTab()
 		p.cookieWeb.relogin = false
 		p.cookieWeb.initialized = true
-		p.cookieWeb.clipCheckedAt = time.Time{}
 	}
 
 	prefix := "pl-" + p.id
@@ -877,7 +900,7 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 		ui.Themed(c, &dlgTheme).FillWidth().Grow(onOff(isWeb, float32(1), 0)).MinHeight(0).Background(ui.Transparent).Children(func() {
 			ui.Column(c).FillWidth().Grow(onOff(isWeb, float32(1), 0)).MinHeight(0).Gap(12).Children(func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+					ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 					if !signedCard {
 						segmented(c, prefix+"-cookie-auth-tab", "登录方式",
 							pluginCookieAuthTabLabel(p.cookieWeb.tab),
@@ -896,7 +919,7 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 						Background(pal.hover).Border(1, pal.hairline).AlignItems(ui.Center).Children(func() {
 						name := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID, p.displayLabel())
 						ui.Text(c, tl("已登录")).FontSize(12.5).TextColor(pal.muted)
-						rawText(c, name).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine()
+						rawText(c, name).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 						if uid := strings.TrimSpace(p.authInfo.UserID); uid != "" && uid != strings.TrimSpace(p.authInfo.Nickname) {
 							rawText(c, uid).FontSize(12).TextColor(pal.muted).SingleLine()
 						}
@@ -904,7 +927,6 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 							if ui.Button(c.Key(prefix+"-cookie-relogin"), tl("重新登录")).Clicked() {
 								p.cookieWeb.relogin = true
 								p.authErr = ""
-								p.cookieWeb.clipCheckedAt = time.Time{}
 								p.closeCookieWebLogin()
 								p.cookieWeb.tab = a.pluginDefaultCookieAuthTab()
 							}
@@ -1448,31 +1470,16 @@ func pluginDetectClipboardCookie(m plugin.Manifest, raw string) (cookieStr, summ
 		}
 		return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
 	}
+	if strings.EqualFold(strings.TrimSpace(m.ID), "reddit") {
+		if pairs["reddit_session"] != "" || pairs["token_v2"] != "" {
+			return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
+		}
+		return "", "", false
+	}
 	if !structured && len(pairs) < 2 {
 		return "", "", false
 	}
 	return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
-}
-
-func (a *app) pluginPollClipboardSense(p *pluginApp) {
-	if p == nil {
-		return
-	}
-	st := &p.cookieWeb
-	now := time.Now()
-	if !st.clipCheckedAt.IsZero() && now.Sub(st.clipCheckedAt) < pluginClipboardSenseDelay {
-		return
-	}
-	st.clipCheckedAt = now
-	raw := pluginAuthClipboardReadFn()
-	if raw == st.clipRaw {
-		return
-	}
-	st.clipRaw = raw
-	cs, sum, ok := pluginDetectClipboardCookie(p.manifest, raw)
-	st.clipCookie = cs
-	st.clipSummary = sum
-	st.clipDetected = ok
 }
 
 func pluginReadCookieFileBounded(path string, maxBytes int64) ([]byte, error) {

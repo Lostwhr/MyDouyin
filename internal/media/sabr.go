@@ -44,6 +44,12 @@ const (
 // remuxes a broadcast segment by segment (serveLiveTSSegment).
 var ErrSABRLiveUnsupported = errors.New("media: SABR live streams need the fMP4 or MPEG-TS bridge")
 
+// SourceError is a stream its server did not give, before any decoder saw it.
+type SourceError struct{ Err error }
+
+func (e *SourceError) Error() string { return e.Err.Error() }
+func (e *SourceError) Unwrap() error { return e.Err }
+
 // SABRTrack describes one elementary YouTube SABR stream (video or audio).
 type SABRTrack struct {
 	Itag          int
@@ -67,6 +73,10 @@ type SABRReloadResult struct {
 	StreamingURL    string
 	UstreamerConfig []byte
 	PoToken         []byte
+	// ClientNameID and ClientVersion are the client the new URL was given
+	// to, whose PoToken above is then the only one to send; 0 keeps both.
+	ClientNameID  int
+	ClientVersion string
 }
 
 // SABRSource configures a YouTube SABR VOD stream bridged over the local
@@ -1071,7 +1081,11 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 			if parsed.redirectURL != "" {
 				p.applyRedirectLocked(ctx, parsed.redirectURL)
 			}
-			if parsed.backoffMs > 0 {
+			// An ad announced with the init segments alone is what holds the video
+			// back: the next request declines it, at once as below (#1169). With
+			// media the backoff only paces the requests.
+			heldForAd := newAd && !slices.ContainsFunc(parsed.segments, func(s sabrSegment) bool { return !s.header.isInit })
+			if parsed.backoffMs > 0 && !heldForAd {
 				p.nextBackoffUntil = time.Now().Add(min(time.Duration(parsed.backoffMs)*time.Millisecond, 5*time.Second))
 			}
 			return parsed, nil
@@ -1213,6 +1227,10 @@ func (p *sabrPlan) applyReloadLocked(r SABRReloadResult) {
 	}
 	if len(r.UstreamerConfig) > 0 {
 		p.ustreamerCfg = append([]byte(nil), r.UstreamerConfig...)
+	}
+	if r.ClientNameID > 0 {
+		p.src.ClientNameID, p.src.ClientVersion = r.ClientNameID, r.ClientVersion
+		p.poToken = nil
 	}
 	if len(r.PoToken) > 0 {
 		p.poToken = append([]byte(nil), r.PoToken...)

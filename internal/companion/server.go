@@ -1,6 +1,7 @@
 package companion
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -34,6 +35,8 @@ import (
 type Handlers struct {
 	// Export gathers the parts asked for (PartConfig, PartSessions).
 	Export func(ctx context.Context, parts []string) (Export, error)
+	// Import merges a paired device's files into this machine's.
+	Import func(ctx context.Context, in Export) (ImportResult, error)
 	// History is the desktop's watch log, which TV syncs merge into.
 	History *hub.Log
 	// HistorySynced, if set, runs after a TV's timeline merged into History.
@@ -50,6 +53,9 @@ type Handlers struct {
 	// EngineURL starts the desktop's TVBox T3 engine if needed and gives its
 	// base URL.
 	EngineURL func(ctx context.Context) (string, error)
+	// EngineReply, if set, may add to the engine's reply to a spider call what
+	// only this machine can tell of a failure.
+	EngineReply func(reply []byte) []byte
 }
 
 // ServerConfig names the desktop and where it keeps its pairings.
@@ -287,6 +293,9 @@ func (s *Server) capabilities() []string {
 	if s.h.Export != nil {
 		caps = append(caps, CapExport)
 	}
+	if s.h.Import != nil {
+		caps = append(caps, CapImport)
+	}
 	if s.h.History != nil {
 		caps = append(caps, CapHistory)
 	}
@@ -309,6 +318,7 @@ func (s *Server) routes() http.Handler {
 		return PingInfo{PeerID: s.state.PeerID, PeerName: s.cfg.Name, Version: Version, Capabilities: s.capabilities()}, nil
 	}))
 	mux.HandleFunc("GET /companion/v1/export", s.authed(s.export))
+	mux.HandleFunc("POST "+importPath, s.authed(s.importFiles))
 	mux.HandleFunc("POST /companion/v1/history/sync", s.authed(s.historySync))
 	mux.HandleFunc("POST /companion/v1/offload/yt/prepare-sabr", s.authed(s.ytPrepare))
 	mux.HandleFunc("POST /companion/v1/offload/web/eval", s.authed(s.webEval))
@@ -386,7 +396,17 @@ func (s *Server) verify(r *http.Request) (Device, []byte, error) {
 	if !ok {
 		return Device{}, nil, errUnpaired
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	s.mu.Lock()
+	_, known := s.state.Devices[a.deviceID]
+	s.mu.Unlock()
+	if !known { // before reading what may be a large body
+		return Device{}, nil, errUnpaired
+	}
+	limit := int64(8 << 20)
+	if r.URL.Path == importPath {
+		limit = maxImportBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit))
 	if err != nil {
 		return Device{}, nil, err
 	}
@@ -467,6 +487,22 @@ func (s *Server) export(r *http.Request, _ Device, _ []byte) (any, error) {
 		parts = []string{PartConfig, PartSessions}
 	}
 	return s.h.Export(r.Context(), parts)
+}
+
+const (
+	importPath     = "/companion/v1/import"
+	maxImportBytes = 64 << 20
+)
+
+func (s *Server) importFiles(r *http.Request, _ Device, body []byte) (any, error) {
+	if s.h.Import == nil {
+		return nil, errors.New("这台伴侣不接收推送")
+	}
+	var in Export
+	if err := json.Unmarshal(body, &in); err != nil {
+		return nil, statusError{status: http.StatusBadRequest, err: err}
+	}
+	return s.h.Import(r.Context(), in)
 }
 
 func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error) {
@@ -587,6 +623,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// maxEngineFailure bounds the engine replies [Handlers.EngineReply] sees.
+const maxEngineFailure = 16 << 10
+
 // engine forwards a TV's TVBox engine call to the desktop's engine, and
 // under LoopbackSegment relays the desktop loopback URLs the engine handed
 // out. The tvbox package calls it as plain HTTP, so the device's engine key
@@ -637,6 +676,18 @@ func (s *Server) engine(w http.ResponseWriter, r *http.Request) {
 			pr.Out.Header.Set("Accept-Encoding", "identity")
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			// Only a short reply can be a failure; a catalog streams on.
+			if s.h.EngineReply != nil && rest == "/spider/call" && resp.ContentLength > 0 && resp.ContentLength <= maxEngineFailure {
+				b, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil {
+					return err
+				}
+				b = s.h.EngineReply(b)
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				resp.ContentLength = int64(len(b))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+			}
 			s.grantFrom(device, resp, false)
 			return nil
 		},

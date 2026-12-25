@@ -84,6 +84,9 @@ class CoreClient(
     /** The quality cap [play] asks for when a request names no quality: 0 for none (#875). */
     @Volatile var playMaxHeight: () -> Int = { 0 }
 
+    /** Whether the screens show 图文 posts: the core lists and plays them only for a client that says so (#1388). */
+    @Volatile var showsPhotos: () -> Boolean = { false }
+
     /**
      * OkHttp client that signs every request to the core's own host:port. It only talks to the core on
      * loopback, so it skips the system proxy (a Wi-Fi or VPN proxy cannot reach this device's 127.0.0.1).
@@ -93,7 +96,11 @@ class CoreClient(
         .addInterceptor { chain ->
             val req = chain.request()
             if (isCoreUrl(req.url) && req.header("Authorization") == null) {
-                chain.proceed(req.newBuilder().header("Authorization", "Bearer ${endpoint.token}").build())
+                val signed = req.newBuilder().header("Authorization", "Bearer ${endpoint.token}")
+                if (showsPhotos()) signed.header("X-MyDouyin-Photos", "1")
+                // This app shows a netdisk's code while a play waits for the scan, and opens a site's folders (#1411).
+                signed.header("X-MyDouyin-TVBox", "1")
+                chain.proceed(signed.build())
             } else {
                 chain.proceed(req)
             }
@@ -122,6 +129,10 @@ class CoreClient(
     private val healthHttp by lazy { this.http.newBuilder().callTimeout(HEALTH_TIMEOUT_S, TimeUnit.SECONDS).build() }
     private val updateHttp by lazy { this.http.newBuilder().callTimeout(UPDATE_TIMEOUT_S, TimeUnit.SECONDS).build() }
     private val comicLongHttp by lazy { this.http.newBuilder().readTimeout(COMIC_INTERACTIVE_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    /** A netdisk site holds the play request for some 40 s while its QR code waits to be scanned (#1411). */
+    private val tvboxPlayHttp by lazy { this.http.newBuilder().readTimeout(TVBOX_PLAY_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    /** An import loads every subscription it adds, up to a hundred (#1514). */
+    private val tvboxImportHttp by lazy { this.http.newBuilder().readTimeout(TVBOX_IMPORT_TIMEOUT_S, TimeUnit.SECONDS).build() }
 
     /**
      * 重置内核连接: drops the calls still waiting for a slot and the idle sockets, so the next calls start on fresh
@@ -202,8 +213,9 @@ class CoreClient(
     suspend fun modes(): List<ModeInfo> = get<ModesResponse>(v1("modes")).modes
     suspend fun channels(mode: Mode): List<ChannelTab> = get<ChannelsResponse>(v1("modes", mode.id, "channels")).channels
 
-    /** Every tab [mode] has, hidden ones too (#753). */
-    suspend fun allChannels(mode: Mode): List<ChannelTab> = get<ChannelsResponse>(v1("modes", mode.id, "channels")).all
+    /** Every tab [mode] has, ones hidden in the core's settings too (#753). */
+    suspend fun allChannels(mode: Mode): List<ChannelTab> =
+        get<ChannelsResponse>(v1("modes", mode.id, "channels")).let { it.all.ifEmpty { it.channels } }
 
     /** 抖音私信 (#703); [refresh] reads the inbox again rather than the last read's. */
     suspend fun dmInbox(refresh: Boolean): DmInbox =
@@ -310,7 +322,8 @@ class CoreClient(
         val body = if (capped.source == Mode.HONGGUO && legacyHevcDecoder) {
             capped.copy(extra = JsonObject(capped.extra + ("legacyHevc" to JsonPrimitive(true))))
         } else capped
-        val call = http.newCall(Request.Builder().url(v1("play").build()).post(json(body)).build())
+        val playHttp = if (body.source == Mode.TVBOX) tvboxPlayHttp else http
+        val call = playHttp.newCall(Request.Builder().url(v1("play").build()).post(json(body)).build())
         // Cancelling stops the core resolving. A session it already answered with is closed here when the
         // caller is gone: dropped, it held one of the core's few session slots open.
         return suspendCancellableCoroutine { cont ->
@@ -416,12 +429,15 @@ class CoreClient(
 
     suspend fun tvboxSources(): TvboxSources = get(v1("tvbox", "sources"))
     suspend fun addSource(request: AddSourceRequest): AddSourceResult = post(v1("tvbox", "sources"), request)
+    suspend fun importSources(request: ImportSourcesRequest): ImportSourcesResult =
+        post(v1("tvbox", "sources", "import"), request, tvboxImportHttp)
     suspend fun deleteSource(id: String, kind: String) {
         send<Unit>("DELETE", v1("tvbox", "sources", id).addQueryParameter("kind", kind))
     }
     suspend fun activateSource(id: String) { post<Map<String, String>, Unit>(v1("tvbox", "sources", id, "activate"), emptyMap()) }
     suspend fun diskList(sourceId: String, path: String): List<DiskEntry> =
         get<DiskListing>(v1("tvbox", "disk", "list").addQueryParameter("sourceId", sourceId).addQueryParameter("path", path)).entries
+    suspend fun setTvboxSkip(rule: TvSkipRule): TvSkipRule = post(v1("tvbox", "skip"), rule)
     suspend fun liveGroups(): List<LiveGroup> = get<LiveGroups>(v1("tvbox", "live", "groups")).groups
 
     /** An empty [item] is where the book was left, else its first chapter. Literal
@@ -561,6 +577,10 @@ class CoreClient(
         val url = v1("auth", mode.id, "import").build()
         return decode(AuthModeStatus.serializer(), execute("POST", url, text.toRequestBody(TEXT), authImportHttp))
     }
+
+    /** Puts a .txt or .epub [file] on 番茄's shelf under its [name] (#1478); answers its card. */
+    suspend fun importBook(name: String, file: RequestBody): MediaCard =
+        send("POST", v1("fanqie", "books").addQueryParameter("name", name), file, comicLongHttp)
 
     suspend fun logout(mode: Mode) { post<Map<String, String>, Unit>(v1("auth", mode.id, "logout"), emptyMap()) }
 
@@ -729,6 +749,8 @@ class CoreClient(
         private const val HEALTH_TIMEOUT_S = 6L
         private const val UPDATE_TIMEOUT_S = 40L
         private const val COMIC_INTERACTIVE_TIMEOUT_S = 125L
+        private const val TVBOX_PLAY_TIMEOUT_S = 100L
+        private const val TVBOX_IMPORT_TIMEOUT_S = 240L
         private const val CLIENT_DIAG_MAX = 25
 
         private fun diagActionFor(method: String, path: String): String? = when {

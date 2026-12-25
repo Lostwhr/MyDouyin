@@ -249,7 +249,7 @@ extension DanmakuSubtitleSettingsViewController: UITableViewDataSource, UITableV
             case .opacity:
                 let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSliderCell.reuseId, for: indexPath) as! SettingsSliderCell
                 cell.configure(
-                    symbol: "circle.dotted.circle",
+                    symbol: compatSymbol("circle.dotted.circle", fallback: "circle.dashed"),
                     badgeColor: SettingsPalette.teal,
                     title: "不透明度",
                     value: s.danmakuOpacity,
@@ -828,7 +828,7 @@ final class AccountAndProxyViewController: UIViewController {
         var title: String {
             switch self {
             case .network: return "海外代理与网络"
-            case .douyin: return "抖音顶部栏目"
+            case .douyin: return "抖音"
             case .accounts: return "平台账号状态"
             }
         }
@@ -841,6 +841,7 @@ final class AccountAndProxyViewController: UIViewController {
         case tiktokRegion
         case preferredQuality
         case biliAudioTier
+        case youtubeSignedPlay
     }
 
     /// A mode whose login methods open as soon as the page shows (a feed's “去登录”).
@@ -1026,6 +1027,75 @@ final class AccountAndProxyViewController: UIViewController {
         present(sheet, animated: true)
     }
 
+    /// 跳过广告带货's switches: how far it goes shows while it is on.
+    private var adRows: [(title: String, rule: WritableKeyPath<DouyinAdRules, Bool>)] {
+        let on = [
+            (bilingual("跳过广告带货", en: "Skip ads and shopping"), \DouyinAdRules.skips),
+            (bilingual("增强过滤", en: "Enhanced ad filter"), \DouyinAdRules.enhanced),
+            (bilingual("精选页也跳过广告带货", en: "Skip ads in 精选 too"), \DouyinAdRules.inPicks),
+        ]
+        return store.settings.douyinAds.skips ? on : Array(on.prefix(1))
+    }
+
+    private func adRow(at indexPath: IndexPath) -> (title: String, rule: WritableKeyPath<DouyinAdRules, Bool>)? {
+        let i = indexPath.row - store.douyinChannelCatalog.count - 2
+        return adRows.indices.contains(i) ? adRows[i] : nil
+    }
+
+    /// The app has no string tables: `zh`, or `en` where the device is not in Chinese.
+    private func bilingual(_ zh: String, en: String) -> String {
+        Locale.preferredLanguages.first?.hasPrefix("zh") == false ? en : zh
+    }
+
+    /// 已屏蔽作者 (#1373); picking one takes the block back.
+    private func presentBlockedAuthors(from indexPath: IndexPath) {
+        let blocked = store.settings.douyinBlockedAuthors
+        guard !blocked.isEmpty else {
+            ToastPresenter.show("在抖音「推荐」点分享按钮，可屏蔽正在看的作者", in: self)
+            return
+        }
+        let sheet = UIAlertController(title: "已屏蔽作者", message: "点名字取消屏蔽", preferredStyle: .actionSheet)
+        for author in blocked {
+            sheet.addAction(UIAlertAction(title: author.label, style: .default) { [weak self] _ in
+                self?.store.settings.douyinBlockedAuthors.removeAll { $0 == author }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchorPopover(sheet, to: indexPath)
+        present(sheet, animated: true)
+    }
+
+    /// 屏蔽关键词 (#1479); picking one takes it off.
+    private func presentKeywords(from indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: bilingual("屏蔽关键词", en: "Blocked keywords"),
+            message: bilingual("「推荐」「App 推荐」和「精选」不出现标题、作者名或话题里有这些词的视频，点词移除", en: "推荐, App 推荐 and 精选 leave out videos with these words. Tap one to remove it"),
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: bilingual("添加关键词…", en: "Add keywords…"), style: .default) { [weak self] _ in self?.presentKeywordEditor() })
+        for word in store.settings.douyinAds.keywords {
+            sheet.addAction(UIAlertAction(title: word, style: .destructive) { [weak self] _ in
+                self?.store.settings.douyinAds.keywords.removeAll { $0 == word }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: bilingual("取消", en: "Cancel"), style: .cancel))
+        anchorPopover(sheet, to: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func presentKeywordEditor() {
+        let alert = UIAlertController(
+            title: bilingual("添加屏蔽关键词", en: "Add blocked keywords"),
+            message: bilingual("可用逗号隔开一次加多个，不区分大小写", en: "Separate several with commas. Case is ignored"),
+            preferredStyle: .alert
+        )
+        alert.addTextField()
+        alert.addAction(UIAlertAction(title: bilingual("取消", en: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: bilingual("添加", en: "Add"), style: .default) { [weak self, weak alert] _ in
+            self?.store.settings.douyinAds.addKeywords(alert?.textFields?.first?.text ?? "")
+        })
+        present(alert, animated: true)
+    }
 
     private func anchorPopover(_ alert: UIAlertController, to indexPath: IndexPath) {
         guard let popover = alert.popoverPresentationController else { return }
@@ -1058,7 +1128,9 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
             }
             return "代理配置仅作用于海外平台，国内平台始终直连以保证低延迟。"
         case .douyin:
-            return "关闭的栏目不在抖音顶部显示，至少保留一个。"
+            return "关闭的栏目不在抖音顶部显示，至少保留一个。已屏蔽作者的视频不出现在「推荐」和「App 推荐」里。\n"
+                + bilingual("跳过广告带货作用于「推荐」和「App 推荐」，作者主页和搜索不受影响。增强过滤还跳过挂车带货与星图商单；「App 推荐」没有这两种标记，只能跳过广告。",
+                            en: "Skip ads and shopping applies to 推荐 and App 推荐; creator pages and search aren't affected. Enhanced also skips shopping-cart and sponsored (Star Atlas) videos. App 推荐 has no such marks, so only ads are skipped there.")
         case .accounts:
             return "账号凭证仅保存在本机钥匙串或通过局域网客厅伴侣加密同步。"
         }
@@ -1068,7 +1140,7 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
         guard let sec = Section(rawValue: section) else { return 0 }
         switch sec {
         case .network: return NetworkRow.allCases.count
-        case .douyin: return store.douyinChannelCatalog.count
+        case .douyin: return store.douyinChannelCatalog.count + 2 + adRows.count // 已屏蔽作者 and 屏蔽关键词 between them
         case .accounts: return accountModes.count
         }
     }
@@ -1156,9 +1228,47 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                     showsDisclosure: true
                 )
                 return cell
+
+            case .youtubeSignedPlay:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "person.crop.circle.badge.checkmark",
+                    badgeColor: Theme.accent(for: .youtube),
+                    title: "播放时携带 YouTube 登录态",
+                    subtitle: s.youtubeSignedPlay ? "Premium 会员免前贴片广告等待，取流失败时自动改用匿名播放" : "只在 YouTube 要求验证时使用登录态",
+                    isOn: s.youtubeSignedPlay
+                ) { [weak self] isOn in
+                    self?.store.settings.youtubeSignedPlay = isOn
+                }
+                return cell
             }
 
         case .douyin:
+            if let row = adRow(at: indexPath) {
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "forward.end",
+                    badgeColor: Theme.accent(for: .douyin),
+                    title: row.title,
+                    subtitle: nil,
+                    isOn: store.settings.douyinAds[keyPath: row.rule]
+                ) { [weak self] isOn in
+                    self?.store.settings.douyinAds[keyPath: row.rule] = isOn
+                }
+                return cell
+            }
+            guard store.douyinChannelCatalog.indices.contains(indexPath.row) else {
+                let authors = indexPath.row == store.douyinChannelCatalog.count
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsValueCell.reuseId, for: indexPath) as! SettingsValueCell
+                cell.configure(
+                    symbol: authors ? "person.crop.circle.badge.xmark" : "text.badge.xmark",
+                    badgeColor: Theme.accent(for: .douyin),
+                    title: authors ? "已屏蔽作者" : bilingual("屏蔽关键词", en: "Blocked keywords"),
+                    value: "\(authors ? store.settings.douyinBlockedAuthors.count : store.settings.douyinAds.keywords.count)",
+                    showsDisclosure: true
+                )
+                return cell
+            }
             let channel = store.douyinChannelCatalog[indexPath.row]
             let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
             cell.configure(
@@ -1205,12 +1315,13 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 presentQualityPicker(from: indexPath)
             case .biliAudioTier:
                 presentBiliAudioTierPicker(from: indexPath)
-            case .tvboxProxy, .tvboxDisk:
+            case .tvboxProxy, .tvboxDisk, .youtubeSignedPlay:
                 break
             }
 
         case .douyin:
-            break
+            if indexPath.row == store.douyinChannelCatalog.count { presentBlockedAuthors(from: indexPath) }
+            if indexPath.row == store.douyinChannelCatalog.count + 1 { presentKeywords(from: indexPath) }
 
         case .accounts:
             AuthLoginFlow.presentAccountActions(

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image/png"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -39,7 +40,63 @@ func pollTestDMs(t *testing.T, a *app, chats ...dy.Chat) {
 	drain(t, a, func() bool { return !a.dmFetching })
 }
 
+func TestDMOpenShowsPolledInboxDuringRefresh(t *testing.T) {
+	t.Parallel()
+	a, _ := dmTestApp(t)
+	pollTestDMs(t, a, dy.Chat{ID: "c", Peer: dy.User{Name: "同学群"}})
+	gate := make(chan struct{})
+	a.fetchDMs = func() ([]dy.Chat, error) {
+		<-gate
+		return nil, errors.New("offline")
+	}
+	a.openDMs()
+	tt := newTester(a)
+	shown := tt.HasText("同学群")
+	close(gate)
+	drain(t, a, func() bool { return !a.dmFetching })
+	tt.Frame()
+	if !shown || !tt.HasText("同学群") {
+		t.Error("recent inbox missing during or after a failed refresh")
+	}
+	a.closeInbox()
+	a.me.ID = "B"
+	a.openDMs()
+	if len(a.dms.chats) != 0 {
+		t.Fatal("showed the previous account's inbox")
+	}
+	drain(t, a, func() bool { return !a.dmFetching })
+}
+
+func TestDMColdOpenUsesInboxOwner(t *testing.T) {
+	t.Parallel()
+	a, _ := dmTestApp(t)
+	a.me.ID = ""
+	var calls atomic.Int32
+	a.c, _ = fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/aweme/v1/web/user/profile/self/":
+			if calls.Add(1) > 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(`{"user":{"sec_uid":"A"}}`))
+		case "/v1/message/get_message_by_init":
+			// An empty inbox (response body field 6, command 2043).
+			w.Write([]byte{0x32, 3, 0xda, 0x7f, 0})
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	a.syncDMWatch()
+	a.openDMs()
+	drain(t, a, func() bool { return !a.dmFetching })
+	if calls.Load() != 1 || a.dms.account != "A" || a.dms.msg != "" || a.dms.loading {
+		t.Fatalf("cold open: profile calls=%d owner=%q error=%q", calls.Load(), a.dms.account, a.dms.msg)
+	}
+}
+
 func TestDMNotificationBatch(t *testing.T) {
+	t.Parallel()
 	a, notices := dmTestApp(t)
 	now := a.clockNow()
 	chat := dy.Chat{ID: "0:1:2", Peer: dy.User{Name: "Li"}, Msgs: []dy.Message{{Text: "history", Time: now.Add(-time.Hour)}}}
@@ -82,6 +139,7 @@ func TestDMNotificationBatch(t *testing.T) {
 }
 
 func TestDMNotificationForegroundAndJump(t *testing.T) {
+	t.Parallel()
 	a, notices := dmTestApp(t)
 	chat := dy.Chat{ID: "chat:42", Peer: dy.User{Name: "Li"}}
 	other := dy.Chat{ID: "other", Peer: dy.User{Name: "Chen"}}
@@ -134,6 +192,7 @@ func TestDMNotificationForegroundAndJump(t *testing.T) {
 }
 
 func TestDMNotificationSessionAndBackoff(t *testing.T) {
+	t.Parallel()
 	a, notices := dmTestApp(t)
 	var calls atomic.Int32
 	gate := make(chan struct{})
@@ -188,6 +247,7 @@ func TestDMNotificationSessionAndBackoff(t *testing.T) {
 }
 
 func TestDMNotificationTimerAndLaunch(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		a, notices := dmTestApp(t)
 		a.me.ID = ""
@@ -225,6 +285,7 @@ func TestDMNotificationTimerAndLaunch(t *testing.T) {
 }
 
 func TestDMNotificationTray(t *testing.T) {
+	t.Parallel()
 	for _, linux := range []bool{false, true} {
 		t.Run(onOff(linux, "indicator", "native"), func(t *testing.T) {
 			a, notices := dmTestApp(t)
@@ -286,6 +347,7 @@ func TestDMNotificationTray(t *testing.T) {
 }
 
 func TestDMNotificationSettings(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
@@ -348,6 +410,7 @@ func TestDMNotificationSettings(t *testing.T) {
 // desktop notification and no tray mark, which that setting promises, and
 // only opening the conversation clears the count (#958).
 func TestDMUnreadBadgeWithoutDesktopNotifications(t *testing.T) {
+	t.Parallel()
 	a, notices := dmTestApp(t)
 	a.dmPrefs.Enabled = false
 	tr := &fakeTray{}
@@ -432,6 +495,7 @@ func TestDMUnreadRows(t *testing.T) {
 }
 
 func TestDMUnreadRestartAndAccountSwitch(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	start := func() (*app, *[]mygo.NotificationOptions) {
 		a, notices := dmTestApp(t)
@@ -476,6 +540,7 @@ func TestDMUnreadRestartAndAccountSwitch(t *testing.T) {
 }
 
 func TestDMUnreadReplyFromPhone(t *testing.T) {
+	t.Parallel()
 	a, notices := dmTestApp(t)
 	now := a.clockNow()
 	pollTestDMs(t, a)
@@ -495,6 +560,7 @@ func TestDMUnreadReplyFromPhone(t *testing.T) {
 }
 
 func TestDMQuietPollRedraw(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		a, _ := dmTestApp(t)
 		redraws := 0

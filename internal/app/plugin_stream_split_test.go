@@ -66,6 +66,7 @@ func TestShortVideoVODSplitsMP4Audio(t *testing.T) {
 // sound apart, and letting go goes back to the speed before: by SetSpeed
 // alone, no seek, and the bullet comments fly on without starting over.
 func TestPluginXHSHoldForwardBoost(t *testing.T) {
+	t.Parallel()
 	h := newXHSCommentHarness(t)
 	a, p, tt := h.a, h.p, h.env.tt
 	pl := h.open(t, "a")
@@ -82,9 +83,9 @@ func TestPluginXHSHoldForwardBoost(t *testing.T) {
 	b := pl.danmaku[1]
 	at := b.At + 2*time.Second
 	vp.setPos(at)
-	// The paints below are the layer's alone: 清屏 keeps the stage from
+	// The paints below are the layer's alone: 弹 off keeps the stage from
 	// painting it too, on the tester's clock.
-	a.clear = true
+	a.setDanmakuHidden(p.mode(), true)
 	a.dmSprites.layerMoving = true
 	a.dmSprites.layerNow = time.Now()
 	paint := func(step time.Duration) float32 {

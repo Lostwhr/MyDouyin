@@ -46,6 +46,7 @@ func newBrowserOpenTestApp(t *testing.T) *app {
 }
 
 func TestBrowserTabsOmniboxRoutingForegroundAndBackground(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		input     string
@@ -216,6 +217,7 @@ func TestBrowserTabsOmniboxRoutingForegroundAndBackground(t *testing.T) {
 }
 
 func TestBrowserTabsOmniboxPlainKeywordUsesActiveTabMode(t *testing.T) {
+	t.Parallel()
 	a := newBrowserOpenTestApp(t)
 	a.mode = modeBili
 	nt := a.openNewBrowserTab()
@@ -234,6 +236,7 @@ func TestBrowserTabsOmniboxPlainKeywordUsesActiveTabMode(t *testing.T) {
 }
 
 func TestBrowserTabsBackgroundCardOpeners(t *testing.T) {
+	t.Parallel()
 	a := newBrowserOpenTestApp(t)
 	fg := a.browserActiveTab()
 	tail := a.openModeBrowserTab(modeRenren, true)
@@ -357,6 +360,7 @@ func TestBrowserTabsDirectDouyinPreviewSettingAndRightClickDispatch(t *testing.T
 }
 
 func TestBrowserTabsMiddleClickCardSpawnsBackgroundTabWithoutAutoScroll(t *testing.T) {
+	t.Parallel()
 	a, tt := autoScrollGridApp(t, 20)
 	a.setBrowserMode(true)
 	// Base scaffold browser_tabs_chrome.go:169/195 reuses a static "btab"/"bstab" key
@@ -424,6 +428,7 @@ func TestBrowserTabsMiddleClickCardSpawnsBackgroundTabWithoutAutoScroll(t *testi
 }
 
 func TestBrowserTabsOmniboxMatchOpenTabsAndSuggestions(t *testing.T) {
+	t.Parallel()
 	a := newBrowserOpenTestApp(t)
 	a.hub, _ = hub.OpenLog("")
 
@@ -505,6 +510,7 @@ func TestBrowserTabsOmniboxMatchOpenTabsAndSuggestions(t *testing.T) {
 }
 
 func TestBrowserTabsNewTabOmniboxSwitchToExistingTabAndRecentHistoryBackground(t *testing.T) {
+	t.Parallel()
 	a := newBrowserOpenTestApp(t)
 	a.hub, _ = hub.OpenLog("")
 	a.hub.Record(hub.Item{
@@ -619,6 +625,7 @@ func TestBrowserTabsNewTabOmniboxSwitchToExistingTabAndRecentHistoryBackground(t
 }
 
 func TestBrowserTabsMatchClipboardURL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		raw      string
@@ -758,12 +765,13 @@ func TestBrowserTabsMatchClipboardURL(t *testing.T) {
 }
 
 func TestBrowserTabsNewTabClipboardBannerRenderClickAndDismiss(t *testing.T) {
-	origRead := browserReadClipboard
-	t.Cleanup(func() {
-		browserReadClipboard = origRead
-		browserResetClipboardCache()
-	})
-	browserResetClipboardCache()
+	origRead, origWatch := browserReadClipboard, watchClipboard
+	t.Cleanup(func() { browserReadClipboard, watchClipboard = origRead, origWatch })
+	var changed func()
+	watchClipboard = func(fn func()) func() {
+		changed = fn
+		return func() { changed = nil }
+	}
 
 	clipText := "https://youtu.be/dQw4w9WgXcQ"
 	readCount := 0
@@ -773,6 +781,7 @@ func TestBrowserTabsNewTabClipboardBannerRenderClickAndDismiss(t *testing.T) {
 	}
 
 	a := newBrowserOpenTestApp(t)
+	a.posted = make(chan func(), 16)
 	nt := a.openNewBrowserTab()
 
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -782,6 +791,10 @@ func TestBrowserTabsNewTabClipboardBannerRenderClickAndDismiss(t *testing.T) {
 	}, 1100, 760)
 	tt.Frame()
 	tt.Frame()
+	if readCount != 0 {
+		t.Fatal("read the clipboard while drawing the new tab")
+	}
+	drainPost(t, a)
 	tt.Frame()
 
 	// Clipboard should be cached rather than polled on every single frame.
@@ -824,8 +837,9 @@ func TestBrowserTabsNewTabClipboardBannerRenderClickAndDismiss(t *testing.T) {
 
 	// New link on clipboard re-shows the banner, and left-clicking opens it in foreground.
 	clipText = "BV1xx411c7mD"
-	browserClipCache.checkedAt = time.Time{} // force next poll
-	tt.Frame()
+	changed()
+	changed()
+	waitUntil(t, a, tt, "new clipboard link", func() bool { return readCount == 2 })
 	if !tt.HasText("从剪贴板打开链接") || !tt.HasText("哔哩哔哩") {
 		t.Fatal("expected clipboard banner to reappear for new Bilibili BV link")
 	}
@@ -841,6 +855,7 @@ func TestBrowserTabsNewTabClipboardBannerRenderClickAndDismiss(t *testing.T) {
 }
 
 func TestBrowserTabsBackgroundOpenersPreserveActiveStateAndSetLastActiveAt(t *testing.T) {
+	t.Parallel()
 	a := newBrowserOpenTestApp(t)
 	fixedNow := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	a.now = func() time.Time { return fixedNow }
@@ -938,6 +953,7 @@ func newBrowserRemainingPlatformsTestApp(t *testing.T, browserOn bool) *app {
 }
 
 func TestBrowserTabsRemainingPlatformOpenersForegroundAndBackground(t *testing.T) {
+	t.Parallel()
 	fixedNow := time.Date(2026, 12, 19, 15, 30, 0, 0, time.UTC)
 
 	type openerCase struct {
@@ -1120,6 +1136,7 @@ func TestBrowserTabsRemainingPlatformOpenersForegroundAndBackground(t *testing.T
 }
 
 func TestBrowserTabsRemainingPlatformCardsGesturesAndClassicMode(t *testing.T) {
+	t.Parallel()
 	t.Run("classic-mode-unaffected", func(t *testing.T) {
 		a := newBrowserRemainingPlatformsTestApp(t, false)
 		a.mode = modeLive

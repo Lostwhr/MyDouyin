@@ -85,6 +85,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.core.ToastLevel
+import dev.margbug.mydouyin.tv.core.authorToken
 import dev.margbug.mydouyin.tv.core.creatorAuthorId
 import dev.margbug.mydouyin.tv.core.episodeLabel
 import dev.margbug.mydouyin.tv.core.hasSeason
@@ -499,7 +500,7 @@ internal fun PhoneDetailScreen(
         return DownloadRequest(
             source = activeCard.source,
             id = activeCard.id,
-            title = activeCard.title,
+            title = activeCard.title.ifBlank { ui.card.title },
             subtitle = ep?.title.orEmpty(),
             author = activeCard.author,
             cover = activeCard.cover,
@@ -678,6 +679,22 @@ internal fun PhoneDetailScreen(
                     DetailInfo(synopsis, tags, synopsisExpanded) { synopsisExpanded = !synopsisExpanded }
                 }
 
+                val sources = baseDet?.sources.orEmpty()
+                if (sources.size > 1) item("sources") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        DetailSectionHeader("片源 (${sources.size})")
+                        baseDet?.notice?.takeIf { it.isNotEmpty() }?.let { DetailStatusText(it) }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 20.dp)) {
+                            itemsIndexed(sources, key = { _, s -> s.id }) { _, s ->
+                                PhoneChip(
+                                    label = if (s.id == ui.openingSource) "${s.name} · 打开中…" else s.label,
+                                    selected = s.active, onClick = { vm.selectSource(s) },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val routes = regularRoutes
                 if (routes.size > 1) item("routes") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -764,7 +781,11 @@ internal fun PhoneDetailScreen(
                             else -> "主演"
                         },
                         members = cast,
-                        onTap = { member -> vm.openCreator(source, castCreatorAuthorId(baseCard, member.name), member.name) },
+                        onTap = { member ->
+                            val authorId = castCreatorAuthorId(baseCard, member.name)
+                            val token = if (authorId == baseCard.creatorAuthorId) baseCard.authorToken else ""
+                            vm.openCreator(source, authorId, member.name, authorToken = token)
+                        },
                     )
                 }
 

@@ -34,6 +34,7 @@ func newDyPasteTestClient(t *testing.T, body string) *dy.Client {
 }
 
 func TestDyPasteParseCookiesFormats(t *testing.T) {
+	t.Parallel()
 	// Raw Cookie header with prefix, newlines, and later duplicate override.
 	cs, err := parseDouyinPastedCookies("Cookie: ttwid=abc%3D1;\r\n sessionid=sess_old; msToken=tok99; sessionid=sess_new;\n")
 	if err != nil || dy.SessionOf(cs) != "sess_new" || len(cs) != 3 {
@@ -112,6 +113,7 @@ func TestDyPasteLoginPanelFlowAndSecretSafety(t *testing.T) {
 	if err := tt.Click("从剪贴板粘贴"); err != nil {
 		t.Fatal(err)
 	}
+	waitDyPasteCondition(t, a, func() bool { return a.dyPasteState().draft != "" })
 	tt.Frame()
 	if err := tt.Click("验证并登录"); err != nil {
 		t.Fatal(err)

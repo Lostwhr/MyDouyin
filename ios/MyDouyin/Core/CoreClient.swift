@@ -287,6 +287,10 @@ final class CoreClient: Sendable {
         try await send("POST", ["play", "interact"], body: interaction)
     }
 
+    func removeFanqieRecent(bookId: String) async throws {
+        _ = try await interactRaw(source: .fanqie, id: bookId, authorId: "", action: "removeRecent", on: true)
+    }
+
     func interactRaw(source: ModeID, id: String, authorId: String, action: String, on: Bool) async throws -> CorePlayActions {
         struct RawInteraction: Encodable {
             let source: ModeID
@@ -531,6 +535,16 @@ final class CoreClient: Sendable {
         try await send("POST", ["fanqie", "audio", "stream"], body: request)
     }
 
+    /// Puts a .txt or .epub file on 番茄's shelf under its name (#1478); answers its card.
+    func importBook(at file: URL) async throws -> CoreMediaCard {
+        var upload = request(
+            try url(["fanqie", "books"], query: ["name": file.lastPathComponent]), method: "POST",
+            body: try Data(contentsOf: file, options: .mappedIfSafe), timeout: 300
+        )
+        upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        return try decode(try await execute(upload))
+    }
+
     func exportBackup(_ file: BackupFile) async throws -> Data {
         try await execute(request(try url(file.path), method: "GET"))
     }
@@ -743,6 +757,8 @@ final class CoreClient: Sendable {
         }
         if isCoreURL(url) {
             request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+            // The core lists and plays 图文 posts only for a client that says it shows them (#1388).
+            request.setValue("1", forHTTPHeaderField: "X-MyDouyin-Photos")
         }
         if let body {
             request.httpBody = body

@@ -47,6 +47,7 @@ func tvboxImportFiles(id string) []companion.File {
 }
 
 func TestImportFilesTVBox(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	a, err := c.mode(ModeTVBox)
 	if err != nil {
@@ -92,6 +93,7 @@ func TestImportFilesTVBox(t *testing.T) {
 }
 
 func TestImportFilesTVBoxConcurrent(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	first, second := tvboxImportFiles("first"), tvboxImportFiles("second")
 	if _, err := c.importFiles(first); err != nil {
@@ -133,6 +135,7 @@ func TestImportFilesTVBoxConcurrent(t *testing.T) {
 }
 
 func TestSlowUploadDoesNotHoldProfiles(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	pr, pw := io.Pipe()
 	var got map[string]string
@@ -212,6 +215,7 @@ func TestOverlappingSyncsKeepNewestSnapshot(t *testing.T) {
 }
 
 func TestImportFilesTVBoxPendingProgress(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	log, err := hub.OpenLog("")
 	if err != nil {
@@ -249,6 +253,7 @@ func TestImportFilesTVBoxPendingProgress(t *testing.T) {
 }
 
 func TestCompanionPairMessage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		want string
@@ -380,6 +385,42 @@ func TestCompanionProxyOnlyFillsEmptyDevice(t *testing.T) {
 	}
 	apply(companionSnapshot{PeerID: "C", Settings: companionDesktopSettings{HasSettings: true, TikTokRegion: "SG"}}, "", "SG")
 	apply(snap, desktop, "JP")
+}
+
+// A desktop that no longer has a Douyin login takes back the one it brought,
+// never one made on this device since (#1440).
+func TestCompanionCleanupKeepsTheLoginMadeHere(t *testing.T) {
+	c := startCore(t, Config{DeviceID: "phone-login"})
+	file := filepath.Join(c.env.profileDir, "cookies.json")
+	brought := companionSnapshot{PeerID: "A", Files: []companion.File{
+		{Path: "Douyin/cookies.json", Data: []byte(`[{"name":"sessionid","value":"desktop"}]`)},
+	}}
+	sync := func(s companionSnapshot) {
+		t.Helper()
+		if err := c.applyCompanionSnapshot(s); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.saveCompanionSnapshot(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signedOut := companionSnapshot{PeerID: "A"}
+
+	sync(brought)
+	sync(signedOut)
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("the desktop's own login stayed: %v", err)
+	}
+
+	sync(brought)
+	const local = `[{"name":"sessionid","value":"phone","localWeb":true}]`
+	if err := os.WriteFile(file, []byte(local), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sync(signedOut)
+	if b, err := os.ReadFile(file); err != nil || string(b) != local {
+		t.Fatalf("the login made here is gone: %q, %v", b, err)
+	}
 }
 
 func TestCompanionMultiHistoryOfflineSnapshotSwitchAndRemove(t *testing.T) {

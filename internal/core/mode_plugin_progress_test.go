@@ -96,6 +96,9 @@ func TestDongpianProgressResumesAcrossRestart(t *testing.T) {
 	if got := hist.Items[0]; got.Source != ModeDongpian || got.ID != "av_fanren_s1" || got.Episode != 2 || got.ProgressSec != 315 {
 		t.Fatalf("继续观看 card = %+v", got)
 	}
+	if det.Routes[0].Episodes[1].Watched {
+		t.Fatal("ep 2, left at 315 of 1440 s, is marked watched")
+	}
 	if got := playResume(c, det, 1); got != 315 {
 		t.Fatalf("play ep 2 resumes at %d, want 315", got)
 	}
@@ -113,6 +116,10 @@ func TestDongpianProgressResumesAcrossRestart(t *testing.T) {
 	} {
 		report(c, card, 1, tc.pos, tc.dur)
 		det = awaitDetail(c, func(d Detail) bool { return d.ResumePositionSec == 0 })
+		played := det.Routes[0].Episodes
+		if tc.name == "last 5%" && (!played[1].Watched || played[0].Watched) {
+			t.Fatalf("%s: watched marks ep 1 %v, ep 2 %v, want ep 2 alone (#1432)", tc.name, played[0].Watched, played[1].Watched)
+		}
 		if det.ResumeEpisodeIndex != 1 || det.ResumePositionSec != 0 {
 			t.Fatalf("%s: detail resume = ep:%d pos:%d, want ep 2 from the start", tc.name, det.ResumeEpisodeIndex, det.ResumePositionSec)
 		}
@@ -140,6 +147,7 @@ func (s slowReporter) Report(_ context.Context, r ProgressReport) error {
 // The site still busy with an older position hears of the newer one after it,
 // so playing over from the start does not come back to where it was.
 func TestPlayReportsReachTheModeInOrder(t *testing.T) {
+	t.Parallel()
 	c := &Core{}
 	s := slowReporter{got: make(chan int, 3)}
 	want := []int{315, 4, 9}
@@ -157,6 +165,7 @@ func TestPlayReportsReachTheModeInOrder(t *testing.T) {
 }
 
 func TestResumeSecStartsOverWhenBarelyBegunOrPlayedThrough(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ pos, dur, want int }{
 		{0, 0, 0}, {5, 100, 0}, {6, 100, 6}, {94, 100, 94}, {95, 100, 0},
 		{1367, 1440, 1367}, {1368, 1440, 0}, {54, 60, 54}, {55, 60, 0}, {300, 0, 300},
