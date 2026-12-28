@@ -59,6 +59,19 @@ final class CropPortraitOnly1461Tests: XCTestCase {
         XCTAssertEqual(coverIsWhole(in: feed), false)
     }
 
+    /// 自适应居中 shows a portrait video and its cover whole; only 铺满裁剪 crops them (#1695).
+    func testAPortraitVideoIsWholeUnderFitCenter() async throws {
+        let (feed, _) = try await open(.fitCenter, vertical: true, size: (90, 160))
+        XCTAssertEqual(layer(in: feed)?.videoGravity, .resizeAspect)
+        XCTAssertEqual(coverIsWhole(in: feed), true)
+        feed.pickVideoScale(.cropZoom)
+        XCTAssertEqual(layer(in: feed)?.videoGravity, .resizeAspectFill)
+        XCTAssertEqual(coverIsWhole(in: feed), false)
+        feed.pickVideoScale(.fitCenter)
+        XCTAssertEqual(layer(in: feed)?.videoGravity, .resizeAspect)
+        XCTAssertEqual(coverIsWhole(in: feed), true)
+    }
+
     func testTheCoresWordStandsUntilTheSizeIsKnown() async throws {
         let portrait = try await open(.cropZoom, vertical: true, size: nil).feed
         XCTAssertEqual(layer(in: portrait)?.videoGravity, .resizeAspectFill)
@@ -83,7 +96,7 @@ final class CropPortraitOnly1461Tests: XCTestCase {
         let (feed, store) = try await open(.fitCenter, vertical: false, size: (160, 90))
         let hint = "铺满裁剪只用于竖屏视频，横屏视频仍完整显示"
         XCTAssertEqual(layer(in: feed)?.videoGravity, .resizeAspect)
-        XCTAssertEqual(coverIsWhole(in: feed), false, "the other modes' covers are as they were")
+        XCTAssertEqual(coverIsWhole(in: feed), true)
 
         feed.triggerShareForCurrentPageForTesting()
         await waitFor("the share sheet", in: window) { feed.presentedViewController is DouyinShareSheetController }

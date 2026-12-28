@@ -534,6 +534,7 @@ type followStoreFile struct {
 	Channels            []Channel `json:"channels"`
 	CustomGroups        []string  `json:"customGroups,omitempty"`
 	HiddenDefaultGroups []string  `json:"hiddenDefaultGroups,omitempty"`
+	CollapsedGroups     []string  `json:"collapsedGroups,omitempty"`
 }
 
 type FollowStore struct {
@@ -542,6 +543,7 @@ type FollowStore struct {
 	channels            []Channel
 	customGroups        []string
 	hiddenDefaultGroups []string
+	collapsedGroups     []string // folded in the sidebar
 }
 
 func NewFollowStore(path string) (*FollowStore, error) {
@@ -564,6 +566,10 @@ func (st *FollowStore) Load() error {
 	if err != nil {
 		return err
 	}
+	return st.takeLocked(data)
+}
+
+func (st *FollowStore) takeLocked(data []byte) error {
 	channels, groups, err := ParseBackup(data, time.Now().UnixMilli())
 	if err != nil {
 		return err
@@ -575,7 +581,26 @@ func (st *FollowStore) Load() error {
 	st.channels = channels
 	st.customGroups = groups
 	st.hiddenDefaultGroups = dedupGroups(raw.HiddenDefaultGroups)
+	st.collapsedGroups = raw.CollapsedGroups
 	return nil
+}
+
+// Rewrite has edit change the follows as their file has them. Nil from edit
+// leaves them alone.
+func (st *FollowStore) Rewrite(edit func([]byte) []byte) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	raw, err := json.Marshal(followStoreFile{Channels: st.channels, CustomGroups: st.customGroups, HiddenDefaultGroups: st.hiddenDefaultGroups, CollapsedGroups: st.collapsedGroups})
+	if err != nil {
+		return err
+	}
+	if raw = edit(raw); raw == nil {
+		return nil
+	}
+	if err := st.takeLocked(raw); err != nil {
+		return err
+	}
+	return st.saveLocked()
 }
 
 func (st *FollowStore) Save() error {
@@ -584,6 +609,7 @@ func (st *FollowStore) Save() error {
 		Channels:            append([]Channel(nil), st.channels...),
 		CustomGroups:        append([]string(nil), st.customGroups...),
 		HiddenDefaultGroups: append([]string(nil), st.hiddenDefaultGroups...),
+		CollapsedGroups:     append([]string(nil), st.collapsedGroups...),
 	}
 	path := st.path
 	st.mu.RUnlock()
@@ -598,6 +624,7 @@ func (st *FollowStore) saveLocked() error {
 		Channels:            st.channels,
 		CustomGroups:        st.customGroups,
 		HiddenDefaultGroups: st.hiddenDefaultGroups,
+		CollapsedGroups:     st.collapsedGroups,
 	}
 	return writeFollowFileAtomic(st.path, snapshot)
 }
@@ -675,6 +702,21 @@ func (st *FollowStore) SetHiddenDefaultGroups(groups []string) error {
 	return nil
 }
 
+// CollapsedGroups are the groups folded in the sidebar; "" is the channels
+// without a group.
+func (st *FollowStore) CollapsedGroups() []string {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return slices.Clone(st.collapsedGroups)
+}
+
+func (st *FollowStore) SetCollapsedGroups(groups []string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.collapsedGroups = slices.Clone(groups)
+	return st.saveLocked()
+}
+
 func (st *FollowStore) AddGroup(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || name == "全部" {
@@ -740,6 +782,9 @@ func (st *FollowStore) RenameGroup(oldName, newName string) error {
 			st.channels[i].Group = newName
 		}
 	}
+	if i := slices.Index(st.collapsedGroups, oldName); i >= 0 {
+		st.collapsedGroups[i] = newName
+	}
 	if err := st.saveLocked(); err != nil {
 		st.customGroups = prevCustom
 		st.hiddenDefaultGroups = prevHidden
@@ -763,6 +808,7 @@ func (st *FollowStore) DeleteGroup(name string) error {
 	st.customGroups = dedupGroups(slices.DeleteFunc(append([]string(nil), st.customGroups...), func(g string) bool {
 		return g == name
 	}))
+	st.collapsedGroups = slices.DeleteFunc(st.collapsedGroups, func(g string) bool { return g == name })
 	if IsDefaultGroup(name) && !slices.Contains(st.hiddenDefaultGroups, name) {
 		st.hiddenDefaultGroups = dedupGroups(append(append([]string(nil), st.hiddenDefaultGroups...), name))
 	}

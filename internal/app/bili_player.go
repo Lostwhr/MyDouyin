@@ -126,7 +126,8 @@ type biliCommentFeed struct {
 	offset       string
 	hasMore      bool
 	guestLimited bool
-	noPictures   bool // this account may not post pictures here
+	noPictures   bool   // this account may not post pictures here
+	postBarred   string // why this account may not comment here, or ""
 	loaded       bool
 	loading      bool
 	err          string
@@ -1481,9 +1482,6 @@ func (a *app) biliLoadStreamMode(bp *biliPlayer, cid int64, resume time.Duration
 				bp.lastAt = 0
 				bp.resume = 0
 			}
-			if bp.owner == nil {
-				volumeNow.Store(a.loudness())
-			}
 			bp.paused = pauseOnOpen() || (switching && bp.paused)
 			if bp.paused {
 				bp.pauseMedia()
@@ -1606,9 +1604,6 @@ func (a *app) biliTogglePlayFor(bp *biliPlayer) {
 		a.biliReportProgress(bp, bp.currentPos(), true)
 		bp.pauseMedia()
 	} else {
-		if bp.owner == nil {
-			volumeNow.Store(a.loudness())
-		}
 		bp.playMedia(a.biliSoundFor(bp))
 	}
 }
@@ -1804,6 +1799,7 @@ func (a *app) biliLoadComments(f *biliCommentFeed, reset bool) {
 			f.hasMore = page.HasMore
 			f.guestLimited = page.GuestLimited
 			f.noPictures = page.NoPictures && b.signedIn
+			f.postBarred = onOff(b.signedIn, page.PostBarred, "")
 			if page.Total > f.total {
 				f.total = page.Total
 			}
@@ -2095,9 +2091,6 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 			if resume > 0 {
 				bp.seekMedia(resume)
 			}
-			if bp.owner == nil {
-				volumeNow.Store(a.loudness())
-			}
 			bp.paused = pauseOnOpen()
 			if bp.paused {
 				bp.pauseMedia()
@@ -2182,7 +2175,9 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	theater := a.biliTheater(bw)
 	winW, winH := a.biliRoomSize(c, bw)
 	if !bp.drawerInit {
-		bp.drawerOpen = bp.drawerFull.start(theater, winW >= biliDrawerDefaultMinW)
+		// 打开视频后默认展开右侧面板 off leaves it as it is, shut as the video opens (#1675).
+		open := bp.drawerOpen || normalizeDefaultVideoPanel(a.defaultVideoPanel) != ""
+		bp.drawerOpen = bp.drawerFull.start(theater, open && winW >= biliDrawerDefaultMinW)
 		bp.drawerInit = true
 	}
 	bp.drawerFull.follow(theater, &bp.drawerOpen)
@@ -3948,6 +3943,10 @@ func (a *app) biliCommentsDrawerBody(c *ui.Context, b *biliApp, bp biliCommentPa
 	// Comment / Reply composer, kept at the panel's foot under the list.
 	composer := func() {
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+		if f.postBarred != "" {
+			rawText(c, f.postBarred).Margin(14, 16).FontSize(13).TextColor(pal.muted)
+			return
+		}
 		ui.Column(c.Key("bili-cm-composer")).Padding(10, 14, 12, 14).Gap(5).Children(func() {
 			if bp.cmReplyRoot > 0 {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {

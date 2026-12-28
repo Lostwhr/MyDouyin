@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -124,10 +125,13 @@ type ImportResult struct {
 }
 
 // HistorySync is POST /companion/v1/history/sync both ways: the client's
-// timeline and local bookmarks (收藏追剧 / 本地收藏) in, the merged ones out.
-// Bookmarks is omitempty so older peers stay compatible.
+// timeline, deletions, local bookmarks (收藏追剧 / 本地收藏), bookmark
+// cancellation tombstones and 红果追剧 list in, the merged ones out.
+// Forgotten is hub.Log's: a side from before #1679 leaves it out.
 type HistorySync struct {
-	Items     []hub.Item `json:"items"`
+	Items     []hub.Item           `json:"items"`
+	Forgotten map[string]time.Time `json:"forgotten,omitempty"`
+	// Bookmarks is omitempty so older peers stay compatible.
 	Bookmarks []hub.Item `json:"bookmarks,omitempty"`
 	// BookmarkRemoved carries the time each 本地收藏 bookmark was cancelled,
 	// keyed by hub.Item.Key. Both sides merge it by timestamp so a deletion
@@ -137,6 +141,17 @@ type HistorySync struct {
 	// favoriteOff tombstones) in and the server's merged one out. omitempty
 	// keeps older peers compatible.
 	Hongguo json.RawMessage `json:"hongguo,omitempty"`
+}
+
+// HistoryOf is l's timeline and deletions, as a sync sends them.
+func HistoryOf(l *hub.Log) HistorySync {
+	return HistorySync{Items: l.Recent(0), Forgotten: l.Forgotten()}
+}
+
+// MergeInto merges the other side's timeline and deletions into l.
+func (h HistorySync) MergeInto(l *hub.Log) {
+	l.MergeForgotten(h.Forgotten)
+	l.RecordBatch(slices.DeleteFunc(slices.Clone(h.Items), func(it hub.Item) bool { return it.WatchedAt.IsZero() }))
 }
 
 type YTBgChallenge struct {

@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +27,6 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	"douyin/internal/hg"
-	"douyin/internal/hub"
 	"douyin/internal/live"
 	"douyin/internal/plugin"
 	"douyin/internal/tvbox"
@@ -167,23 +168,27 @@ func (s *companionState) historyChanged() {
 	})
 }
 
-// syncHistory sends the TV's timeline, 收藏追剧 bookmarks and 红果追剧 list
-// (hongguo-history.json) and records the desktop's merged ones: both sides
-// keep each item's latest play (hub.Log.Record is LWW by WatchedAt), union
-// bookmarks, and union 追剧 with progress only moving forward, so repeating a
-// sync changes nothing.
+// syncHistory sends the TV's timeline, deletions, 收藏追剧 bookmarks and
+// 红果追剧 list (hongguo-history.json) and records the desktop's merged ones:
+// both sides keep each item's latest play (hub.Log.Record is LWW by WatchedAt),
+// drop what either deleted, union bookmarks by tombstone timestamp, and union
+// 追剧 with progress only moving forward, so repeating a sync changes nothing.
 func (s *companionState) syncHistory(ctx context.Context) (int, error) {
-	res, err := s.client.SyncHistoryAll(ctx, s.c.env.hub.Recent(0), s.c.env.hub.Bookmarks(), s.c.env.hub.BookmarkRemovals(), s.c.companionHongguoFile())
+	in := companion.HistoryOf(s.c.env.hub)
+	in.Bookmarks = s.c.env.hub.Bookmarks()
+	in.BookmarkRemoved = s.c.env.hub.BookmarkRemovals()
+	if raw := s.c.companionHongguoFile(); len(raw) > 0 {
+		in.Hongguo = json.RawMessage(raw)
+	}
+	merged, err := s.client.SyncHistory(ctx, in)
 	if err != nil {
 		return 0, err
 	}
-	merged := res.Items
-	items := slices.DeleteFunc(merged, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
-	s.c.env.hub.RecordBatch(items)
-	if s.c.env.hub.MergeBookmarksWithRemoved(res.Bookmarks, res.BookmarkRemoved) {
+	merged.MergeInto(s.c.env.hub)
+	if s.c.env.hub.MergeBookmarksWithRemoved(merged.Bookmarks, merged.BookmarkRemoved) {
 		s.c.env.events.Emit(EvHistoryUpdated, map[string]any{"bookmarks": true})
 	}
-	if s.c.applyCompanionHongguo(res.Hongguo) {
+	if s.c.applyCompanionHongguo(merged.Hongguo) {
 		s.c.env.events.Emit(EvHistoryUpdated, map[string]any{"hongguo": true})
 	}
 	s.c.profileMu.RLock()
@@ -193,7 +198,7 @@ func (s *companionState) syncHistory(ctx context.Context) (int, error) {
 		}
 	}
 	s.c.profileMu.RUnlock()
-	return len(merged), nil
+	return len(merged.Items), nil
 }
 
 // companionHongguoFile is this device's 红果追剧 list to hand the companion:
@@ -609,10 +614,17 @@ func (c *Core) compSync(r *http.Request) (any, error) {
 type syncResult struct {
 	Files   int `json:"files"`
 	History int `json:"history"`
+	// SkippedPlugins are the computer's plugins this device did not take, each
+	// with why.
+	SkippedPlugins []string `json:"skippedPlugins,omitempty"`
 }
 
 func (r syncResult) summary() string {
-	return "已从电脑同步 " + strconv.Itoa(r.Files) + " 项配置与登录、" + strconv.Itoa(r.History) + " 条观看记录"
+	s := "已从电脑同步 " + strconv.Itoa(r.Files) + " 项配置与登录、" + strconv.Itoa(r.History) + " 条观看记录"
+	if len(r.SkippedPlugins) > 0 {
+		s += "；没装上的插件：" + strings.Join(r.SkippedPlugins, "；")
+	}
+	return s
 }
 
 type companionDesktopSettings struct {
@@ -847,7 +859,7 @@ func (c *Core) syncCompanion(ctx context.Context) (syncResult, error) {
 	if err != nil {
 		return syncResult{}, err
 	}
-	n, err := c.applyCompanionFilesLocked(peer.ID, validFiles, ds)
+	res, err := c.applyCompanionFilesLocked(peer.ID, validFiles, ds)
 	if err != nil {
 		return syncResult{}, err
 	}
@@ -867,8 +879,8 @@ func (c *Core) syncCompanion(ctx context.Context) (syncResult, error) {
 		Files:        validFiles,
 		Settings:     ds,
 	})
-	h, _ := c.comp.syncHistory(ctx)
-	return syncResult{Files: n, History: h}, nil
+	res.History, _ = c.comp.syncHistory(ctx)
+	return res, nil
 }
 
 // applyCompanionSnapshot restores a saved companion's last-synced files and
@@ -880,8 +892,16 @@ func (c *Core) applyCompanionSnapshot(snap companionSnapshot) error {
 	return err
 }
 
-func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, ds companionDesktopSettings) (int, error) {
+func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, ds companionDesktopSettings) (syncResult, error) {
 	prev := c.loadAppliedManifest()
+	packages := map[string][]byte{}
+	files = slices.DeleteFunc(slices.Clone(files), func(f companion.File) bool {
+		if !strings.HasPrefix(f.Path, plugin.SyncDir) {
+			return false
+		}
+		packages[f.Path] = f.Data
+		return true
+	})
 	incoming := make(map[string]bool, len(files))
 	for _, f := range files {
 		if rel, ok := importPath(f.Path); ok && !isAdditiveOrSettingsPath(rel) {
@@ -890,7 +910,7 @@ func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, 
 	}
 	var stale []string
 	for _, oldRel := range prev.ManagedFiles {
-		if rel, ok := importPath(oldRel); ok && !isAdditiveOrSettingsPath(rel) && !incoming[rel] {
+		if rel, ok := importPath(oldRel); ok && !isAdditiveOrSettingsPath(rel) && !incoming[rel] && !strings.HasPrefix(rel, plugin.SyncDir) {
 			if rel == "Douyin/cookies.json" && !c.douyinLoginFrom(prev.PeerID) {
 				continue
 			}
@@ -898,12 +918,17 @@ func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, 
 		}
 	}
 	n, managed, setProxy, setTTS, err := c.importFilesWithCleanup(files, ds, stale, prev.ManagedProxy, prev.ManagedTTS)
+	res := syncResult{Files: n}
 	if err != nil {
-		return n, err
+		return res, err
 	}
+	installed, kept, skipped := c.syncPlugins(prev.ManagedFiles, plugin.SyncBundles(packages))
+	res.Files += installed
+	res.SkippedPlugins = skipped
+	managed = append(managed, kept...)
 	sources, err := c.syncMarketSources(prev.MarketSources, ds.PluginMarketURLs)
 	if err != nil {
-		return n, err
+		return res, err
 	}
 	_ = c.saveAppliedManifest(appliedCompanionManifest{
 		PeerID:        peerID,
@@ -912,7 +937,47 @@ func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, 
 		ManagedTTS:    setTTS,
 		MarketSources: sources,
 	})
-	return n, nil
+	return res, nil
+}
+
+// syncPlugins installs the companion's plugin packages, each checked as one
+// from the market is, and removes those a sync brought that the companion no
+// longer has. A newer version here stays, and so does a plugin the user
+// installed on this device. managed names the ones to remove some day.
+func (c *Core) syncPlugins(prevManaged []string, bundles map[string]plugin.Bundle) (installed int, managed, skipped []string) {
+	brought := map[string]bool{}
+	for _, rel := range prevManaged {
+		if rel, ok := strings.CutPrefix(rel, plugin.SyncDir); ok {
+			id, _, _ := strings.Cut(rel, "/")
+			brought[id] = true
+		}
+	}
+	for id := range brought {
+		if _, ok := bundles[id]; !ok {
+			if err := c.dropPlugin(id, c.plugins.Remove); err != nil {
+				log.Printf("companion: remove plugin %s: %v", id, err)
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(bundles)) {
+		b := bundles[id]
+		cur, have := c.plugins.Manifest(id)
+		if brought[id] || !have {
+			managed = append(managed, plugin.SyncDir+id+"/manifest.json")
+		}
+		var m plugin.Manifest
+		_ = json.Unmarshal(b.ManifestJSON, &m) // Install reports what is wrong with it
+		if have && plugin.CompareVersions(cur.Version, m.Version) > 0 {
+			continue
+		}
+		if _, err := c.installBundle(b); err != nil {
+			log.Printf("companion: install plugin %s: %v", id, err)
+			skipped = append(skipped, id+"（"+err.Error()+"）")
+			continue
+		}
+		installed++
+	}
+	return installed, managed, skipped
 }
 
 // syncMarketSources puts a companion's plugin-market sources in place of
@@ -960,11 +1025,15 @@ func (c *Core) douyinLoginFrom(peerID string) bool {
 }
 
 func (c *Core) importFiles(files []companion.File) (int, error) {
-	n, _, _, _, err := c.importFilesWithCleanup(files, companionDesktopSettings{}, nil, false, false)
+	n, _, _, _, err := c.importFilesForPlatform(runtime.GOOS, false, files, companionDesktopSettings{}, nil, false, false)
 	return n, err
 }
 
 func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
+	return c.importFilesForPlatform(runtime.GOOS, true, files, ds, staleManaged, clearManagedProxy, clearManagedTTS)
+}
+
+func (c *Core) importFilesForPlatform(platform string, companionOrigin bool, files []companion.File, ds companionDesktopSettings, staleManaged []string, clearManagedProxy, clearManagedTTS bool) (int, []string, bool, bool, error) {
 	root := filepath.Dir(c.env.profileDir) // the TV's os.UserConfigDir()
 	valid := make([]companion.File, 0, len(files))
 	for _, f := range files {
@@ -996,9 +1065,11 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 		return b
 	})
 
+	// Keep a local iPhone Douyin login while importing other companion data.
+	keepPhoneLogin := companionOrigin && hasLocalIPhoneDouyinLogin(root, platform)
 	for _, rel := range staleManaged {
 		clean, ok := importPath(rel)
-		if !ok || isAdditiveOrSettingsPath(clean) {
+		if !ok || isAdditiveOrSettingsPath(clean) || (keepPhoneLogin && clean == "Douyin/cookies.json") {
 			continue
 		}
 		_ = os.Remove(filepath.Join(root, filepath.FromSlash(clean)))
@@ -1062,6 +1133,9 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 			continue
 		}
 		if rel == "Douyin/cookies.json" {
+			if keepPhoneLogin {
+				continue
+			}
 			// The login in use here stays one tap away once another replaces it.
 			if err := keepDouyinLogin(root, f.Data); err != nil {
 				return n, managed, setProxy, setTTS, err
@@ -1160,6 +1234,24 @@ func importTVBoxState(file string, synced []byte) error {
 		}
 	}
 	return writeFileAtomic(file, synced)
+}
+
+func hasLocalIPhoneDouyinLogin(root, platform string) bool {
+	if platform != "ios" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(root, "Douyin", "cookies.json"))
+	if err != nil {
+		return false
+	}
+	var cookies []dy.Cookie
+	if json.Unmarshal(b, &cookies) != nil || !dy.LoggedIn(cookies) {
+		return false
+	}
+	now := time.Now().Unix()
+	return slices.ContainsFunc(cookies, func(c dy.Cookie) bool {
+		return c.Name == "sessionid" && c.Value != "" && c.LocalWeb && (c.Expires <= 0 || c.Expires > now)
+	})
 }
 
 // keepDouyinLogin keeps the login cookies.json holds among the accounts

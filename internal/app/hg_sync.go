@@ -604,6 +604,7 @@ type hgTrackEntry struct {
 	InLocal, InCloud bool
 	InFanqie         bool
 	update           string
+	season           string      // the reservation's season, when the title does not say it
 	drama            hgDramaSize // the update check's read of the whole drama (#1167)
 	// next is a later season of the same drama, watched but not followed,
 	// that the drama's 继续观看 plays (#937). The row stays its own season (#1078).
@@ -615,7 +616,7 @@ func (e hgTrackEntry) InHongguo() bool {
 }
 
 // followed is false for the season under way that 我的追剧 → 未看完 lists
-// without it being followed (#1528).
+// without it being followed (#1528), and one reserved that 有更新 does (#1589).
 func (e hgTrackEntry) followed() bool {
 	return e.InHongguo() || e.InFanqie
 }
@@ -1200,7 +1201,8 @@ func hgBehindAccount(h *hgApp, p hg.CloudProgress) bool {
 		return false
 	}
 	// Replaying an episode played through, as 继续播放 does a finished series' last (#346).
-	if cloud.EpisodeIndex == p.EpisodeIndex && hg.PlayedThrough(cloud.Position, cloud.Duration) {
+	// The account's record may lack the episode's length (#1653).
+	if cloud.EpisodeIndex == p.EpisodeIndex && hg.PlayedThrough(cloud.Position, cmp.Or(p.Duration, cloud.Duration)) {
 		return false
 	}
 	if h.hist == nil {

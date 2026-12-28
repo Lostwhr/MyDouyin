@@ -78,6 +78,9 @@ func compilePluginFS(m Manifest, fsys fs.FS) (*compiledPlugin, error) {
 	if fsys == nil {
 		return nil, errors.New("plugin: nil plugin filesystem")
 	}
+	if err := m.CheckHost(); err != nil {
+		return nil, err
+	}
 	cp := &compiledPlugin{
 		fsys:    fsys,
 		modules: map[string]*moejs.Module{},

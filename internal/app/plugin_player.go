@@ -151,6 +151,7 @@ type pluginPlayer struct {
 	detailGen     int
 
 	stream           plugin.ResolvedStream
+	activeTransform  *media.ResponseTransform
 	lines            []plugin.LineOption
 	linesExpanded    bool
 	switchingLineKey string
@@ -351,6 +352,7 @@ func (a *app) openPluginResolvedStream(
 // Retry mirrors of this quality before switching to another menu entry.
 func (a *app) openPluginLine(ctx context.Context, line plugin.LineOption, live, audio bool, opts media.StreamOptions, native bool) (players, string, error) {
 	opts.OneReader = line.Transcoded
+	opts.ResponseTransform = cmp.Or(line.MediaTransform, opts.ResponseTransform)
 	pl, err := a.openPluginResolvedStream(ctx, line.URL, line.URLKind, live, audio, opts, native)
 	if err == nil {
 		return pl, line.URL, nil
@@ -1014,7 +1016,7 @@ func (a *app) pluginCheckpointFor(p *pluginApp, force bool) {
 		(pl.finished || plugin.PlayedThrough(pos.Seconds(), dur.Seconds())) {
 		watched = map[string]bool{ep.HistoryKey(): true}
 	}
-	if p.hist != nil && (isLive || pos > 0 || pl.currentEpisodeToken() != "") {
+	if p.hist != nil && !a.incognitoFor(p.hubSource()) && (isLive || pos > 0 || pl.currentEpisodeToken() != "") {
 		p.historyPage = 0
 		p.hist.Put(plugin.HistoryEntry{
 			VariantID:    pl.card.ID,
@@ -1084,7 +1086,6 @@ func (a *app) pluginTogglePlayFor(p *pluginApp) {
 		pl.pauseMedia()
 		a.pluginEmitPlayProgress(p, pl, plugin.PlayEventPause, pl.currentPos(), pl.duration(), true)
 	} else {
-		volumeNow.Store(a.loudness())
 		pl.playMedia(a.sound(p.mode()))
 		pl.lastProgressSentAt = a.clockNow()
 		a.pluginEmitPlayProgress(p, pl, plugin.PlayEventProgress, pl.currentPos(), pl.duration(), false)
@@ -1133,8 +1134,11 @@ func (a *app) pluginStepEpisodeFor(p *pluginApp, delta int) {
 		next := pl.epIdx + delta
 		if next >= 0 && next < len(pl.episodes) {
 			a.pluginPlayEpisodeFor(p, next)
+			return
 		}
-		return
+		if !p.playsVertically() {
+			return
+		}
 	}
 	if delta == 1 && len(pl.episodes) == 0 && strings.TrimSpace(pl.stream.NextEpisodeToken) != "" {
 		nextTok := strings.TrimSpace(pl.stream.NextEpisodeToken)
@@ -1146,7 +1150,7 @@ func (a *app) pluginStepEpisodeFor(p *pluginApp, delta int) {
 		a.pluginResolveAndPlay(p, pl, nextTok, pl.wantProviderID, 0)
 		return
 	}
-	if pluginIsWaterfall(p) {
+	if pluginIsWaterfall(p) || p.playsVertically() {
 		a.pluginNoteStep(p, pl.card.ID, delta)
 	}
 }
@@ -1693,23 +1697,27 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 		rcancel()
 
 		var mediaPlayers players
+		var activeTransform *media.ResponseTransform
 		if err == nil {
 			if strings.TrimSpace(stream.StreamURL) == "" {
 				err = errors.New("未解析到有效视频流地址")
 			} else {
 				mc := inst.MediaClient()
 				opts := media.StreamOptions{
-					Headers:   stream.Headers,
-					Client:    mc,
-					FilterAds: !stream.IsLiveStream() && !isAudioCard,
+					Headers:           stream.Headers,
+					ResponseTransform: stream.MediaTransform,
+					Client:            mc,
+					FilterAds:         !stream.IsLiveStream() && !isAudioCard,
 				}
 				primary := plugin.LineOption{URL: stream.StreamURL, URLKind: stream.URLKind, Transcoded: stream.Transcoded}
 				for _, line := range stream.Lines {
 					if line.URL == primary.URL {
 						primary.BackupURLs = line.BackupURLs
+						primary.MediaTransform = line.MediaTransform
 						break
 					}
 				}
+				activeTransform = cmp.Or(primary.MediaTransform, stream.MediaTransform)
 				mediaPlayers, stream.StreamURL, err = a.openPluginLine(ctx, primary, stream.IsLiveStream(), isAudioCard, opts, native)
 				// A live or audio stream tries its other lines as before; a
 				// 影视 one each of them once, while 自动换线路 is on (#1064).
@@ -1760,6 +1768,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 								resolved.Label = ln.Label
 							}
 							resolved.Transcoded = resolved.Transcoded || ln.Transcoded
+							resolved.MediaTransform = cmp.Or(resolved.MediaTransform, ln.MediaTransform)
 							cand = resolved
 						} else {
 							if strings.TrimSpace(cand.URL) == triedURL {
@@ -1783,6 +1792,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 							mediaPlayers = candPl
 							err = nil
 							stream.StreamURL, stream.Transcoded = openedURL, cand.Transcoded
+							activeTransform = cmp.Or(cand.MediaTransform, opts.ResponseTransform)
 							if cand.URLKind != "" {
 								stream.URLKind = cand.URLKind
 							}
@@ -1827,6 +1837,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 			pl.watch = pictureWatch{}
 
 			pl.stream = stream
+			pl.activeTransform = activeTransform
 			if len(pl.lines) > 0 {
 				pl.stream.Lines = pl.lines
 			}
@@ -1879,7 +1890,6 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 					pl.resume = 0
 				}
 			}
-			volumeNow.Store(a.loudness())
 			pl.paused = pauseOnOpen(pl.isLive())
 			if pl.paused {
 				pl.pauseMedia()
@@ -2036,6 +2046,7 @@ func (a *app) pluginSwitchLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 		mc = inst.MediaClient()
 	}
 	headers := pl.stream.Headers
+	transform := pl.activeTransform
 	cachedOpt, hasCached := pl.lookupCachedLine(lineKey)
 
 	pref := pl.linePreference(line)
@@ -2071,6 +2082,7 @@ func (a *app) pluginSwitchLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 						ProviderID:     pluginFirstNonEmpty(stream.ProviderID, line.ProviderID),
 						Label:          pluginFirstNonEmpty(stream.Label, lbl),
 						URL:            stream.StreamURL,
+						MediaTransform: stream.EffectiveMediaTransform(),
 						URLKind:        stream.URLKind,
 						Transcoded:     stream.Transcoded,
 						PreviewSprites: stream.EffectivePreviewSprites(),
@@ -2123,6 +2135,7 @@ func (a *app) pluginSwitchLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 					ProviderID:     pluginFirstNonEmpty(stream.ProviderID, line.ProviderID),
 					Label:          pluginFirstNonEmpty(stream.Label, lbl),
 					URL:            stream.StreamURL,
+					MediaTransform: stream.EffectiveMediaTransform(),
 					URLKind:        stream.URLKind,
 					Transcoded:     stream.Transcoded,
 					PreviewSprites: stream.EffectivePreviewSprites(),
@@ -2145,6 +2158,7 @@ func (a *app) pluginSwitchLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 				err = errors.New("未解析到有效视频流地址")
 			} else {
 				targetLine.URL = rawURL
+				targetLine.MediaTransform = cmp.Or(targetLine.MediaTransform, line.MediaTransform, transform)
 				mediaPlayers, rawURL, err = a.openPluginLine(ctx, targetLine, targetLive, isAudioCard, media.StreamOptions{Headers: headers, Client: mc, FilterAds: !targetLive && !isAudioCard}, native)
 			}
 		}
@@ -2217,6 +2231,7 @@ func (a *app) pluginSwitchLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 			pl.watch = pictureWatch{}
 
 			pl.stream.StreamURL, pl.stream.Transcoded = rawURL, targetLine.Transcoded
+			pl.activeTransform = targetLine.MediaTransform
 			if targetLine.URLKind != "" {
 				pl.stream.URLKind = targetLine.URLKind
 			}
@@ -2263,7 +2278,6 @@ func (a *app) pluginSwitchLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 					pl.seekMedia(swapPos)
 				}
 			}
-			volumeNow.Store(a.loudness())
 			if keepAliveVideo {
 				pl.paused = wasPaused
 			} else {
@@ -2564,6 +2578,13 @@ func (a *app) pluginFinish(p *pluginApp, pl *pluginPlayer) {
 	} else {
 		pl.paused = true
 		pl.pauseMedia()
+		if p.playsVertically() {
+			a.postTab(p, func() {
+				if a.pluginAlive(p) && p.player == pl {
+					a.pluginNoteStep(p, pl.card.ID, 1)
+				}
+			})
+		}
 	}
 }
 
@@ -2590,7 +2611,7 @@ func (a *app) pluginHandoffFor(p *pluginApp) {
 	}
 	a.extHandoff(extStream{
 		url:   streamURL,
-		opts:  media.StreamOptions{Headers: headers, Client: mc, FilterAds: !pl.isLive()},
+		opts:  media.StreamOptions{Headers: headers, Client: mc, FilterAds: !pl.isLive(), ResponseTransform: pl.activeTransform},
 		title: title,
 		at:    pl.at(),
 	}, func() {
@@ -2784,7 +2805,14 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 	showInteract := p.hasCap(plugin.CapInteract) && canInteract
 	ui.Column(c.Key(prefix+"-watch-head")).Padding(0, 2, 10, 2).Gap(5).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			rawText(c, title).FontSize(18.5).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			switch p.manifest.Player.Title {
+			case plugin.PlayerTitleHidden:
+				ui.Spacer(c)
+			case plugin.PlayerTitleWrap:
+				rawText(c, title).FontSize(18.5).FontWeight(boldWeight(700)).TextColor(pal.strong).MaxLines(4).Grow(1).Shrink(1).MinWidth(0)
+			default:
+				rawText(c, title).FontSize(18.5).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			}
 			if epTitle := pl.currentEpisodeTitle(); epTitle != "" {
 				ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
 					rawText(c, epTitle).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine().MaxWidth(240)
@@ -3130,6 +3158,7 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 			}
 			if len(pl.episodes) == 0 {
 				ui.Text(c, tl("当前片源为单集或剧集列表为空")).FontSize(12.5).TextColor(pal.muted)
+				a.pluginRelatedSection(c, p, pl, drawerW)
 				return
 			}
 
@@ -3246,6 +3275,7 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 				})
 			}
 
+			a.pluginRelatedSection(c, p, pl, drawerW)
 			if _, ok := p.commentsCapable(); ok {
 				if pl.comments == nil {
 					pl.comments = newPluginComments(pl.card.ID)
@@ -3255,6 +3285,16 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 			}
 		})
 	})
+}
+
+// pluginRelatedSection lists the works the plugin's detail names to watch next.
+func (a *app) pluginRelatedSection(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawerW float32) {
+	if len(pl.detail.Related) == 0 {
+		return
+	}
+	const cols = 2
+	ui.Text(c, tl("相关推荐")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.muted)
+	a.pluginCardGrid(c, p, "pl-"+p.id+"-related", pl.detail.Related, cols, (drawerW-24-barGutter-pluginPosterGap)/cols)
 }
 
 func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachFooter bool) {
@@ -3322,9 +3362,10 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		}
 
 		posterURL := pluginFirstNonEmpty(pl.detail.Card.PosterURL, pl.card.PosterURL)
+		fit := a.pluginVideoFit(p)
 		picture.Children(func() {
 			if pl.pl.vp != nil && !isPluginAudioPlayer(pl.pl.vp) {
-				a.mainVideo.video(c, pl.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+				a.mainVideo.video(c, pl.pl.vp, false, ui.Element{}, radius).Fill().Fit(fit)
 			}
 			if isAudioStage {
 				a.pluginAudioStageCard(c, p, pl, posterURL)
@@ -3332,7 +3373,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 				if !videoPictureReady(pl.pl.vp) {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {
 						if bmp := pluginStagePosterBitmap(p, pl, posterURL); bmp != nil {
-							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).PassThrough()
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(fit).PassThrough()
 						}
 					})
 				}
@@ -3352,6 +3393,9 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		if pluginHasDanmaku(p, pl) && !a.dmHidden(p.mode()) { // 清屏 leaves danmaku to 弹 (#1438)
 			a.pluginFeedCommentDanmaku(p, pl, dur)
 			top, height := a.danmakuBand(pl.pl.vp, bounds)
+			if fit == ui.Cover {
+				top, height = 0, bounds.H
+			}
 			ui.Box(c.Key(prefix + "-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, prefix+"-danmaku-layer", !pl.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 					if overBar || pl.hud.overlayHovered || !wantControls { // a hidden cursor holds none (#889)
@@ -3551,7 +3595,9 @@ func (a *app) pluginStageTopOverlay(c *ui.Context, p *pluginApp, pl *pluginPlaye
 				a.setFullScreen(false)
 			}
 		}
-		rawText(c, title).FontSize(15).FontWeight(boldWeight(700)).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
+		if p.manifest.Player.Title != plugin.PlayerTitleHidden {
+			rawText(c, title).FontSize(15).FontWeight(boldWeight(700)).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
+		}
 		if epTitle := pl.currentEpisodeTitle(); epTitle != "" {
 			ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
 				rawText(c, epTitle).FontSize(12).FontWeight(boldWeight(600)).TextColor(white).SingleLine().MaxWidth(240)
@@ -4035,7 +4081,7 @@ func (a *app) pluginVolumeButton(c *ui.Context, p *pluginApp, pl *pluginPlayer) 
 	btn := iconButton(c.Key(prefix+"-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
 	a.volumeMenu(c, prefix+"-volume-menu", btn, &pl.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, prefix+"-volume", "音量大小", a.loudness(), &a.bar().held); ok {
-			a.setVolume(v, false)
+			a.setVolumeManually(v, false)
 		}
 	})
 }

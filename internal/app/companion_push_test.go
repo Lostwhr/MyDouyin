@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,11 @@ func TestPushToCompanionReachesAnotherDesktop(t *testing.T) {
 	bundle, _ := plugin.BuiltinBundle("emby")
 	if _, err := a.ensurePluginRegistry().Install(bundle); err != nil {
 		t.Fatal(err)
+	}
+	// A phone or TV paired with this desktop itself gets the plugin too (#1215).
+	exp, err := a.companionExport(context.Background(), []string{companion.PartConfig})
+	if err != nil || !slices.ContainsFunc(exp.Files, func(f companion.File) bool { return f.Path == "Douyin/plugins/emby/manifest.json" }) {
+		t.Fatalf("the desktop's export lacks its plugin: %v", err)
 	}
 	pairWith(t, a, nas)
 	a.comp.mode = companionModeClient
@@ -210,7 +216,7 @@ func TestPushNeedsACompanionThatTakesIt(t *testing.T) {
 	if _, _, err := a.companionClientPair(context.Background(), fmt.Sprintf("127.0.0.1:%d", srv.Port()), code); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := companionPush(context.Background(), a.ensureCompanionClient(), nil, nil, nil); err == nil || !strings.Contains(err.Error(), "升级") {
+	if _, err := companionPush(context.Background(), a.ensureCompanionClient(), nil, nil, companion.HistorySync{}); err == nil || !strings.Contains(err.Error(), "升级") {
 		t.Fatalf("pushed to an old companion: %v", err)
 	}
 }

@@ -1136,6 +1136,21 @@ func TestCommentsFallsBackToPageOnVerifyOrEmpty(t *testing.T) {
 	if err != nil || len(cs) != 1 || cs[0].Text != "页面评论" || len(w.scripts) != 1 {
 		t.Fatalf("comments fallback: cs=%+v err=%v scripts=%d", cs, err, len(w.scripts))
 	}
+
+	// Held back for verification: the page is asked before the user is, and
+	// what it gives keeps the reads on it a while (#1507).
+	n := 0
+	c.http = &http.Client{Transport: verifyRT{&n}}
+	c.ResetReplyPage()
+	if cs, err = c.Comments("v2")(); err != nil || len(cs) != 1 || len(w.scripts) != 2 || !c.RepliesOnPage() {
+		t.Fatalf("held back, the page answers: cs=%+v err=%v scripts=%d", cs, err, len(w.scripts))
+	}
+	c.ResetReplyPage()
+	w.replies = []string{`{"http":200,"text":"","verify":true}`}
+	_, err = c.Comments("v3")()
+	if ve, ok := errors.AsType[*VerifyError](err); !ok || !strings.Contains(ve.URL, "aweme_id=v3&") || len(w.scripts) != 3 || c.RepliesOnPage() {
+		t.Fatalf("held back in the page too: %v, the page asked %d times", err, len(w.scripts))
+	}
 }
 
 // fakeDouyin answers every request with reply(r) and records the requests.
@@ -1907,7 +1922,7 @@ func TestPostsNewer(t *testing.T) {
 		}
 	})
 
-	t.Run("stops at ceilMs without fetching max_cursor=0 and MyPostsNewer drops strategy", func(t *testing.T) {
+	t.Run("stops at ceilMs without fetching max_cursor=0 and MyPostsNewer asks both ways", func(t *testing.T) {
 		c, reqs := fakeDouyin(servePosts)
 		c.login.Store(&login{cookie: "sessionid=s"})
 		c.nowFunc = func() time.Time { return time.Unix(baseSec+3600, 0) }
@@ -1927,13 +1942,15 @@ func TestPostsNewer(t *testing.T) {
 				break
 			}
 		}
+		asked := map[bool]bool{}
 		for _, r := range *reqs {
 			if r.URL.Query().Get("max_cursor") == "0" {
 				t.Fatalf("unexpected max_cursor=0 request with ceilMs set: %s", r.URL.RawQuery)
 			}
-			if r.URL.Query().Has("publish_video_strategy_type") {
-				t.Fatalf("MyPostsNewer sent publish_video_strategy_type: %s", r.URL.RawQuery)
-			}
+			asked[r.URL.Query().Has("publish_video_strategy_type")] = true
+		}
+		if len(asked) != 2 {
+			t.Fatalf("MyPostsNewer asked with the strategy or without only: %v", asked)
 		}
 		// Should cover chrono[17..39] inclusive of ceil (chrono[17]) and exclusive of anchor (chrono[40]).
 		var want, gotIDs []string

@@ -23,12 +23,15 @@ protocol AppRouting: AnyObject {
     func openNovelReader(book: MediaCard, chapterIndex: Int, from presenter: UIViewController)
     func openComicReader(comic: MediaCard, chapterId: String?, detail: MediaDetailData?, from presenter: UIViewController)
     func openComicSources(mode: ModeID, from presenter: UIViewController)
+    func openFanqieSources(from presenter: UIViewController)
     func openAudioPlayer(from presenter: UIViewController)
     /// Plays a finished download with no network: audio in the audio player, else the long player.
     func openOfflineDownload(_ item: CoreDownloadItem, from presenter: UIViewController)
     func openComments(for card: MediaCard, episode: EpisodeItem?, defaultToEpisode: Bool, from presenter: UIViewController)
-    /// The comments of a video in `mix`, with the 合集 tab; `onPick` gets its episodes and the one tapped.
-    func openComments(for card: MediaCard, mix: DouyinMix, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController)
+    /// The comments of a video in `mix`, with the 合集 tab, open at it where `atMix`; `onPick` gets its episodes and the one tapped.
+    func openComments(for card: MediaCard, mix: DouyinMix, atMix: Bool, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController)
+    /// Shows a sheet its presenter keeps, so that it opens again as it was left (#1684).
+    func presentComments(_ sheet: CommentsSheetController, from presenter: UIViewController)
     func openCompanion(from presenter: UIViewController)
     func openDouyinDMs(from presenter: UIViewController)
     /// The accounts & proxy page; with a mode, its login methods open right away.
@@ -36,6 +39,8 @@ protocol AppRouting: AnyObject {
     func switchToSearchTab()
     /// Search on `card`'s platform, offering what it is related to (#1491).
     func openSearch(relatedTo card: MediaCard)
+    /// Searches `query` on `source`, closing the players and sheets over the tabs.
+    func search(_ query: String, on source: ModeID)
     func switchToTab(_ tab: AppTab)
     func registerLongPlayer(_ player: LongPlayerViewController)
     func restoreLongPlayerFromPiP(_ player: LongPlayerViewController, completion: @escaping (Bool) -> Void)
@@ -79,10 +84,9 @@ final class AppRouter: AppRouting {
     func presentModeDeck(from presenter: UIViewController) {
         let vc = ModeDeckSheetController(store: store, router: self)
         if let sheet = vc.sheetPresentationController {
-            sheet.applyCompatCustomDetent(identifier: "modeDeck", fraction: 0.78, maxHeight: 620)
+            sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         presenter.present(vc, animated: true)
     }
@@ -93,6 +97,14 @@ final class AppRouter: AppRouting {
             play(card, episodeIndex: card.startEpisodeIndex, playlist: playlist, detail: nil, from: presenter)
         case .creator:
             openCreator(of: card, from: presenter)
+        case .folder:
+            let vc = FolderViewController(folder: card, store: store, router: self)
+            vc.hidesBottomBarWhenPushed = true
+            if let nav = presenter.navigationController {
+                nav.pushViewController(vc, animated: true)
+            } else {
+                presentModalNavigation(root: vc, from: presenter)
+            }
         case .post:
             openDetail(for: card, from: presenter)
         case .upcoming:
@@ -134,6 +146,7 @@ final class AppRouter: AppRouting {
     /// A timeline post opens the X-style tweet thread page, a feed article opens the Zhihu-style
     /// article page, a photo note its own note page, and everything else the media detail page.
     func openDetail(for card: MediaCard, from presenter: UIViewController) {
+        if card.isFolder { return openCard(card, from: presenter) }
         let vc: UIViewController
         if card.source.isTimelineLayout {
             vc = TweetDetailViewController(card: card, store: store, router: self)
@@ -218,6 +231,11 @@ final class AppRouter: AppRouting {
         }
     }
 
+    func openFanqieSources(from presenter: UIViewController) {
+        guard let client = store.coreClient else { return }
+        presentModalNavigation(root: FanqieSourcesViewController(client: client), from: presenter)
+    }
+
     func openAudioPlayer(from presenter: UIViewController) {
         let vc = AudioPlayerViewController(store: store)
         if let sheet = vc.sheetPresentationController {
@@ -230,6 +248,10 @@ final class AppRouter: AppRouting {
 
     func openOfflineDownload(_ item: CoreDownloadItem, from presenter: UIViewController) {
         guard let repository = store.coreRepository else { return }
+        if item.isComic {
+            openComicReader(comic: repository.offlineCard(item), chapterId: item.episodeId, from: presenter)
+            return
+        }
         if item.isAudio {
             let vc = AudioPlayerViewController(store: store, offlineDownload: item)
             if let sheet = vc.sheetPresentationController {
@@ -263,18 +285,20 @@ final class AppRouter: AppRouting {
         ), from: presenter)
     }
 
-    func openComments(for card: MediaCard, mix: DouyinMix, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController) {
-        presentComments(CommentsSheetController(card: card, store: store, mix: mix, onPickEpisode: onPick), from: presenter)
+    func openComments(for card: MediaCard, mix: DouyinMix, atMix: Bool, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController) {
+        presentComments(CommentsSheetController(card: card, store: store, mix: mix, opensMix: atMix, onPickEpisode: onPick), from: presenter)
     }
 
-    private func presentComments(_ vc: CommentsSheetController, from presenter: UIViewController) {
+    func presentComments(_ vc: CommentsSheetController, from presenter: UIViewController) {
         if let sheet = vc.sheetPresentationController {
             sheet.applyCompatCustomDetent(identifier: "commentsSheet", fraction: 0.70)
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
             sheet.prefersEdgeAttachedInCompactHeight = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            if vc.leavesAboveClear { sheet.largestUndimmedDetentIdentifier = sheet.selectedDetentIdentifier }
         }
+        vc.onSearch = { [weak self] word, source in self?.search(word, on: source) }
         presenter.present(vc, animated: true)
     }
 
@@ -323,6 +347,12 @@ final class AppRouter: AppRouting {
     func openSearch(relatedTo card: MediaCard) {
         shell?.selectTab(.search)
         shell?.searchController?.offerSearches(relatedTo: card)
+    }
+
+    func search(_ query: String, on source: ModeID) {
+        shell?.selectTab(.search)
+        shell?.searchController?.openSearch(query: query, on: source)
+        shell?.dismiss(animated: true)
     }
 
     func switchToTab(_ tab: AppTab) {

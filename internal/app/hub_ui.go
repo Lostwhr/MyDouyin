@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,22 +39,54 @@ func (a *app) openHubLog() {
 		log.Printf("douyin: hub history: %v", err)
 		l, _ = hub.OpenLog("")
 	}
-	l.SetPaused(a.incognito)
+	l.SetPause(a.incognitoPause())
 	l.SetSearchRetentionDays(a.effectiveSearchRetentionDays())
 	a.hub = l
+}
+
+// incognitoPause is where 无痕模式 is on, as the settings have it.
+func (a *app) incognitoPause() hub.Pause {
+	return hub.Pause{All: a.incognito, Sources: a.incognitoSources}
+}
+
+// incognitoFor is whether 无痕模式 is on for src.
+func (a *app) incognitoFor(src hub.Source) bool { return a.incognitoPause().For(src) }
+
+// setIncognitoFor switches 无痕模式 for src alone (#1603). Back at the main
+// switch's state, src follows that again.
+func (a *app) setIncognitoFor(src hub.Source, on bool) {
+	sources := maps.Clone(a.incognitoSources) // the log reads the old one
+	if on == a.incognito {
+		delete(sources, src)
+	} else {
+		if sources == nil {
+			sources = map[hub.Source]bool{}
+		}
+		sources[src] = on
+	}
+	a.incognitoSources = sources
+	a.applyIncognito()
 }
 
 // applyIncognito pauses or resumes the log as 无痕模式 was just switched,
 // and has the open 观看记录 read it again (#1151).
 func (a *app) applyIncognito() {
+	was, now := a.hub.Pause(), a.incognitoPause()
 	// What the open book was read to just now goes by the mode it was read in.
-	if f := a.fq; f != nil && a.hub.Paused() != a.incognito &&
-		(!a.incognito || f.reader.dirtyProgress || f.progressSync.idleDirty) {
-		a.incognito = !a.incognito
-		a.fqReaderCheckpoint()
-		a.incognito = !a.incognito
+	if f := a.fq; f != nil {
+		src := fqHubSource(f.reader.sourceID)
+		if was.For(src) != now.For(src) && (was.For(src) || f.reader.dirtyProgress || f.progressSync.idleDirty) {
+			a.incognito, a.incognitoSources = was.All, was.Sources
+			a.fqReaderCheckpoint()
+			a.incognito, a.incognitoSources = now.All, now.Sources
+		}
 	}
-	a.hub.SetPaused(a.incognito)
+	a.hub.SetPause(now)
+	if was.For(hub.Live) != now.For(hub.Live) {
+		for _, w := range a.allWindows() {
+			w.liveReconnectDouyin()
+		}
+	}
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
 	a.hubUI.itemsRev++
@@ -62,12 +95,18 @@ func (a *app) applyIncognito() {
 
 // recordItem puts one played video or series on the cross-mode timeline.
 func (a *app) recordItem(it hub.Item) {
-	if a.hub == nil || it.ID == "" || a.hub.Paused() || (it.Source == hub.Live && a.liveAnonymous) {
+	if a.hub == nil || it.ID == "" || a.hub.Pause().For(it.Source) || (it.Source == hub.Live && a.liveAnonymous) {
 		return
 	}
 	a.hub.Record(it)
 	a.hubRev++
 	a.hubLast = it
+	a.companionHistoryChanged()
+	a.syncChanged()
+}
+
+// companionHistoryChanged has the paired devices sync the timeline.
+func (a *app) companionHistoryChanged() {
 	a.companionClientHistoryChanged()
 	if a.comp.srv != nil {
 		a.comp.srv.HistoryChanged()
@@ -76,12 +115,12 @@ func (a *app) recordItem(it hub.Item) {
 
 // hgTakeSyncedHistory moves each drama on to where a paired device's record
 // on the shared timeline has it, so a 历史 card plays from where it says
-// (#1156).
+// (#1156), and takes out of 最近观看 what the device deleted (#1679).
 func (a *app) hgTakeSyncedHistory() {
 	if a.hg == nil || a.hg.hist == nil || a.hub == nil {
 		return
 	}
-	if a.hg.hist.MergeSynced(a.hub.Recent(0)) > 0 {
+	if a.hg.hist.MergeSynced(a.hub.Recent(0), a.hub.Forgotten()) > 0 {
 		a.hg.trackRev++
 	}
 }
@@ -172,15 +211,17 @@ func (a *app) shortVideoSource() hub.Source {
 	return hub.Douyin
 }
 
-// hgRecordWatch puts a drama episode on the cross-mode timeline.
+// hgRecordWatch puts a drama episode on the cross-mode timeline, with when
+// the drama was taken back here, which paired devices then keep to (#1705).
 func (a *app) hgRecordWatch(series hg.Series, ep hg.Episode, pos, dur time.Duration) {
 	if dur <= 0 {
 		dur = ep.Duration
 	}
+	last, _ := a.hg.hist.Get(series.ID)
 	a.recordItem(hub.Item{
 		Source: hub.Hongguo, ID: series.ID, Episode: ep.Index,
 		Title: series.Title, Cover: series.CoverURL,
-		Duration: dur, Progress: pos,
+		Duration: dur, Progress: pos, RewoundAt: last.RewoundAt,
 	})
 }
 
@@ -404,6 +445,7 @@ type hubUIState struct {
 
 	recentExpanded bool
 	isolationOpen  bool
+	incognitoOpen  bool // 按平台单独设置 under 无痕模式 (#1603)
 
 	query     string
 	sections  []hub.Section       // one per source searched, in hub.Sources order
@@ -473,6 +515,7 @@ func (a *app) forgetHubItem(it hub.Item) {
 	if a.hub == nil || !a.hub.Forget(it.Source, it.ID) {
 		return
 	}
+	a.companionHistoryChanged()
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
 	a.hubUI.itemsRev++
@@ -1262,7 +1305,7 @@ func (a *app) hubHistoryBody(c *ui.Context, panelW float32, cols int) {
 	when := func(it hub.Item) string { return hubWhen(it.WatchedAt, now) }
 	if len(lines) == 0 {
 		ui.Column(c).Gap(4).Padding(20, 22).Children(func() {
-			if a.incognito {
+			if a.incognitoFor(u.filter) {
 				ui.Text(c, tl("无痕模式已开启")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.muted)
 				ui.Text(c, tl("不再记录观看进度，已有记录暂时隐藏，在设置 → 观看记录里关闭后恢复显示。")).FontSize(12.5).TextColor(pal.faint)
 			} else if key.query != "" {

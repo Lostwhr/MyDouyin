@@ -111,6 +111,26 @@
       "url": "https://www.youtube.com/robots.txt"
     }
   },
+  "castRequest": {
+    "sessionId": "sess-1",
+    "deviceId": "uuid:tv",
+    "title": "片名 · 第1集"
+  },
+  "castStatus": {
+    "devices": [
+      {
+        "id": "uuid:tv",
+        "name": "客厅电视"
+      }
+    ],
+    "casting": {
+      "device": {
+        "id": "uuid:tv",
+        "name": "客厅电视"
+      },
+      "title": "片名 · 第1集"
+    }
+  },
   "channelsResponse": {
     "all": [
       {
@@ -327,18 +347,25 @@
             "url": "https://example.com/doge.png",
             "size": 2
           }
-        ]
+        ],
+        "translatable": true
       }
     ],
     "nextCursor": "p2",
     "hasMore": true,
-    "total": 26000
+    "total": 26000,
+    "searchWord": "行者书单"
   },
   "commentPostRequest": {
     "id": "BV1xx411c7mD",
     "text": "回复一下",
     "replyId": "c1",
     "replyToReplyId": "r1"
+  },
+  "commentTranslation": {
+    "texts": [
+      "讲得真透彻！"
+    ]
   },
   "companionPeers": {
     "peers": [
@@ -401,6 +428,13 @@
   "companionSyncResult": {
     "files": 3,
     "history": 42
+  },
+  "companionSyncSkipped": {
+    "files": 3,
+    "history": 0,
+    "skippedPlugins": [
+      "mine（脚本有错）"
+    ]
   },
   "danmakuPage": {
     "items": [
@@ -817,6 +851,18 @@
     "action": "removeRecent",
     "on": true
   },
+  "fanqieSources": {
+    "sources": [
+      {
+        "id": "demo",
+        "name": "演示书源",
+        "baseUrl": "https://books.example",
+        "enabled": true,
+        "readable": true
+      }
+    ],
+    "added": 1
+  },
   "feedPage": {
     "hero": null,
     "shelves": [
@@ -886,6 +932,10 @@
       "bili",
       "douyin"
     ]
+  },
+  "hongguoUpdatesResult": {
+    "checked": 4,
+    "updated": 2
   },
   "importSourcesRequest": {
     "text": "{\"urls\":[{\"name\":\"主源\",\"url\":\"https://example.com/a.json\"}]}",
@@ -1067,6 +1117,7 @@
     "cover": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fc.jpg\u0026source=bili",
     "pubTime": "2026-12-13",
     "ipLabel": "广东",
+    "aiNotice": "作者声明：内容由 AI 生成",
     "isLive": false,
     "isVertical": false,
     "aspectRatio": 1.7777,
@@ -1187,6 +1238,19 @@
       }
     ]
   },
+  "pluginInstallResult": {
+    "ok": true,
+    "plugin": {
+      "id": "mine",
+      "name": "Mine",
+      "label": "我的插件",
+      "version": "1.0.0",
+      "group": "",
+      "accentColor": "",
+      "builtin": false,
+      "capabilities": null
+    }
+  },
   "pluginMarketResponse": {
     "plugins": [
       {
@@ -1239,7 +1303,12 @@
     ],
     "iconUrl": "/api/v1/modes/notes/icon",
     "isPlugin": true,
-    "layout": "waterfall"
+    "layout": "waterfall",
+    "player": {
+      "flow": "vertical",
+      "fit": "cover",
+      "title": "hidden"
+    }
   },
   "pluginSettingActionRequest": {
     "actionId": "save_server",
@@ -1534,19 +1603,25 @@
       ],
       "keywords": [
         "广告"
-      ]
+      ],
+      "skipPhotos": true
     },
     "hideDouyinHot": true,
     "hideTvboxDisk": true,
     "tapToPause": "single",
     "doubleTapLike": false,
     "doubleTapSeek": false,
+    "danmakuBelowHeader": true,
     "backgroundPlayback": true,
     "incognito": true,
+    "incognitoSources": {
+      "bili": false
+    },
     "releaseSource": "wget.la",
     "pluginMarketURLs": [
       "https://plugins.example.com/index.json"
     ],
+    "autoTranslate": true,
     "refreshOnEnter": true,
     "biliSponsor": true,
     "biliSponsorServer": "https://bsb.example.com",
@@ -1666,17 +1741,26 @@
   },
   "webdavPatch": {
     "url": "https://dav.jianguoyun.com/dav/MyDouyin/",
-    "passphrase": "correct horse"
+    "passphrase": "correct horse",
+    "autoSync": true
   },
   "webdavResult": {
     "logins": 3,
     "tvboxSubscriptions": 2
+  },
+  "webdavSync": {
+    "resumed": true
   },
   "webdavView": {
     "url": "https://dav.jianguoyun.com/dav/MyDouyin/",
     "dir": "home",
     "user": "me@example.com",
     "passwordSet": true,
-    "passphraseSet": true
+    "passphraseSet": true,
+    "autoSync": true,
+    "syncedAt": 1798300800000,
+    "syncUp": 3,
+    "syncDown": 2,
+    "syncError": "WebDAV 用户名或密码不对"
   }
 }

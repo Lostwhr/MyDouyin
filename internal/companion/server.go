@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -513,10 +512,14 @@ func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error
 	if err := json.Unmarshal(body, &in); err != nil {
 		return nil, err
 	}
-	items := slices.DeleteFunc(in.Items, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
-	s.h.History.RecordBatch(items)
+	in.MergeInto(s.h.History)
 	changed := s.h.History.MergeBookmarksWithRemoved(in.Bookmarks, in.BookmarkRemoved)
-	out := HistorySync{Items: s.h.History.Recent(0), Bookmarks: s.h.History.Bookmarks(), BookmarkRemoved: s.h.History.BookmarkRemovals()}
+	out := HistorySync{
+		Items:           s.h.History.Recent(0),
+		Forgotten:       s.h.History.Forgotten(),
+		Bookmarks:       s.h.History.Bookmarks(),
+		BookmarkRemoved: s.h.History.BookmarkRemovals(),
+	}
 	if s.h.Hongguo != nil {
 		if merged, hgChanged, err := s.h.Hongguo(in.Hongguo); err == nil {
 			out.Hongguo = merged

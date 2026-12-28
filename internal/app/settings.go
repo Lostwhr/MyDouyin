@@ -70,14 +70,17 @@ type settings struct {
 	DanmakuStroke         string        `json:"danmakuStroke,omitempty"`
 	DanmakuOpacity        float32       `json:"danmakuOpacity,omitempty"`
 	DanmakuArea           float32       `json:"danmakuArea,omitempty"`
+	DanmakuOffSubs        bool          `json:"danmakuOffSubs,omitempty"`   // 防挡字幕 (#1682)
 	DanmakuMerge          *bool         `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
 	DanmakuMergeText      bool          `json:"danmakuMergeText,omitempty"` // the count as 来了(12) in the comment's white (#349)
 	DanmakuOverBars       bool          `json:"danmakuOverBars,omitempty"`  // comments take the black bar above the picture (#349)
 	DanmakuBlock          []string      `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
 	Quality               string        `json:"quality"`                    // "" or 智能 for Douyin's pick
 	LiveQuality           string        `json:"liveQuality,omitempty"`      // "" or 智能 for live default
-	Volume                float64       `json:"volume"`
-	StartupVolumePct      int           `json:"startupVolumePct,omitempty"`
+	Volume                  float64              `json:"volume"`
+	StartupVolumePct        int                  `json:"startupVolumePct,omitempty"`
+	PlatformVolumeMemory    bool                 `json:"platformVolumeMemory,omitempty"` // 按平台记忆手动音量 (#1670)
+	PlatformVolumes         map[string]float64   `json:"platformVolumes,omitempty"`
 	PlaybackSpeed         float64       `json:"playbackSpeed"`
 	SystemMediaControls   *bool         `json:"systemMediaControls,omitempty"` // nil or true reports playback to SMTC / Now Playing / MPRIS (#1106)
 	DouyinDoubleClick     dyDoubleClick `json:"douyinDoubleClick,omitempty"`
@@ -162,6 +165,7 @@ type settings struct {
 	BlurAction            string        `json:"blurAction,omitempty"`            // 切走窗口时: "", "pause" or "pip" (#220)
 	KeepOverlays          bool          `json:"keepOverlays,omitempty"`          // 沉浸播放 off: Douyin's overlays stay while it plays (#143)
 	RevealOnSwitch        bool          `json:"revealOnSwitch,omitempty"`        // 切换视频时显示文案 in 沉浸播放 (#765)
+	SlideAlways           bool          `json:"slideAlways,omitempty"`           // 系统关闭动画时保留上下滑动 (#1555)
 	KeepIdleCaption       bool          `json:"keepIdleCaption,omitempty"`       // 空闲时保留标题 in 沉浸播放 (#795)
 	FSHideProgressBar     bool          `json:"fullscreenHideProgress,omitempty"` // 全屏隐藏进度条 (#1513)
 	ClearScreen           bool          `json:"clearScreen,omitempty"`           // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
@@ -180,6 +184,7 @@ type settings struct {
 	CommentsBelow         bool          `json:"commentsBelow,omitempty"`         // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
 	CommentsHeight        float32       `json:"commentsHeight,omitempty"`        // their height there, as the divider left it; 0 for the default
 	CommentsWidth         float32       `json:"commentsWidth,omitempty"`         // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
+	CommentsFullWidth     float32       `json:"commentsFullWidth,omitempty"`     // the same in full screen (#1608): -1 for the default; absent, as in older files, commentsWidth
 	ThreeCol              bool          `json:"threeCol,omitempty"`              // 竖屏宽屏三栏布局 (#982)
 	ThreeColLeftWidth     float32       `json:"threeColLeftWidth,omitempty"`     // its left column's width, as its divider left it; 0 for the default
 	BiliDrawerWidth       float32       `json:"biliDrawerWidth,omitempty"`       // MyBili video's side panel's, as its edge left it; 0 for the default (#349)
@@ -230,6 +235,7 @@ type settings struct {
 	Lang                  string        `json:"lang,omitempty"`                  // 界面语言: "" for Chinese, "en" for English (#228)
 
 	IsolatedSearch      map[hub.Source]bool `json:"isolatedSearch,omitempty"`
+	IncognitoSources    map[hub.Source]bool `json:"incognitoSources,omitempty"`    // 按平台单独设置: where 无痕模式 differs from Incognito (#1603)
 	SearchRetentionDays int                 `json:"searchRetentionDays,omitempty"` // 搜索历史保留天数: 0/365=1年, -1=长期保存 (#1252)
 
 	// CommentFind is 评论区查找's 加载更多 and 自动加载更多评论 (#1048).
@@ -272,11 +278,12 @@ type settings struct {
 	FQPageWidth          int    `json:"fqPageWidth,omitempty"`
 	ComicWheelZoom       bool   `json:"comicWheelZoom,omitempty"`       // 漫画滚轮缩放 (#1361)
 	ComicWebtoonWidthPct int    `json:"comicWebtoonWidthPct,omitempty"` // 条漫阅读宽度百分比 (35..100); 0 for default 65 (#1300)
-	FQPaperTheme         string `json:"fqPaperTheme,omitempty"`         // "", "follow", "paper", "sepia", "green", "night"
+	FQPaperTheme         string `json:"fqPaperTheme,omitempty"`         // one of fqPaperThemes
 	FQReaderFont         string `json:"fqReaderFont,omitempty"`
 	FQPageAnimation      string `json:"fqPageAnimation,omitempty"`
 	FQPageMode           string `json:"fqPageMode,omitempty"`
 	FQSpineStyle         string `json:"fqSpineStyle,omitempty"`
+	FQBookPaper          bool   `json:"fqBookPaper,omitempty"`
 	FQTapTurn            string `json:"fqTapTurn,omitempty"`
 	FQCommentsLayout     string `json:"fqCommentsLayout,omitempty"` // "", "modal", "docked"
 	FQParaBubbles        *bool  `json:"fqParaBubbles,omitempty"`    // nil or true shows inline paragraph comment bubbles
@@ -313,6 +320,7 @@ type settings struct {
 	BrowserSideCollapsed   bool                `json:"browserSideCollapsed,omitempty"`
 	BrowserRestoreSession  *bool               `json:"browserRestoreSession,omitempty"`
 	BrowserAutoPip         bool                `json:"browserAutoPip,omitempty"`
+	BrowserTabOwnVolume    bool                `json:"browserTabOwnVolume,omitempty"` // each tab its own volume; Volume is a new tab's (#1574)
 	BrowserSleepMinutes    int                 `json:"browserSleepMinutes,omitempty"`
 	BrowserDirectPreview   bool                `json:"browserDirectPreview,omitempty"`
 	LinksInBrowser         bool                `json:"linksInBrowser,omitempty"`   // links to other channels' content leave the app (#1443)
@@ -406,6 +414,7 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuStroke == other.DanmakuStroke &&
 		s.DanmakuOpacity == other.DanmakuOpacity &&
 		s.DanmakuArea == other.DanmakuArea &&
+		s.DanmakuOffSubs == other.DanmakuOffSubs &&
 		eqBoolPtr(s.DanmakuMerge, other.DanmakuMerge, true) &&
 		s.DanmakuMergeText == other.DanmakuMergeText &&
 		s.DanmakuOverBars == other.DanmakuOverBars &&
@@ -415,6 +424,8 @@ func (s settings) equal(other settings) bool {
 		s.Volume == other.Volume &&
 		s.StartupVolumePct == other.StartupVolumePct &&
 		maps.Equal(s.LiveVolumes, other.LiveVolumes) &&
+		s.PlatformVolumeMemory == other.PlatformVolumeMemory &&
+		maps.Equal(s.PlatformVolumes, other.PlatformVolumes) &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		eqBoolPtr(s.SystemMediaControls, other.SystemMediaControls, true) &&
 		s.DouyinDoubleClick == other.DouyinDoubleClick &&
@@ -504,6 +515,7 @@ func (s settings) equal(other settings) bool {
 		s.BiliRightDouble == other.BiliRightDouble &&
 		s.KeepOverlays == other.KeepOverlays &&
 		s.RevealOnSwitch == other.RevealOnSwitch &&
+		s.SlideAlways == other.SlideAlways &&
 		s.KeepIdleCaption == other.KeepIdleCaption &&
 		s.FSHideProgressBar == other.FSHideProgressBar &&
 		s.ClearScreen == other.ClearScreen &&
@@ -523,6 +535,7 @@ func (s settings) equal(other settings) bool {
 		s.CommentsBelow == other.CommentsBelow &&
 		s.CommentsHeight == other.CommentsHeight &&
 		s.CommentsWidth == other.CommentsWidth &&
+		s.CommentsFullWidth == other.CommentsFullWidth &&
 		s.ThreeCol == other.ThreeCol && s.ThreeColLeftWidth == other.ThreeColLeftWidth &&
 		s.BiliDrawerWidth == other.BiliDrawerWidth &&
 		s.DockLabels == other.DockLabels &&
@@ -548,6 +561,7 @@ func (s settings) equal(other settings) bool {
 		equalWindowBounds(s.WindowBounds, other.WindowBounds) &&
 		s.WheelZoom == other.WheelZoom &&
 		s.Incognito == other.Incognito &&
+		maps.Equal(s.IncognitoSources, other.IncognitoSources) &&
 		s.RefreshOnEnter == other.RefreshOnEnter &&
 		s.RefreshSavesProgress == other.RefreshSavesProgress &&
 		s.EscapeRefresh == other.EscapeRefresh &&
@@ -592,6 +606,7 @@ func (s settings) equal(other settings) bool {
 		s.FQReaderFont == other.FQReaderFont && s.FQPageAnimation == other.FQPageAnimation &&
 		normalizeFQPageMode(s.FQPageMode) == normalizeFQPageMode(other.FQPageMode) &&
 		normalizeFQSpineStyle(s.FQSpineStyle) == normalizeFQSpineStyle(other.FQSpineStyle) &&
+		s.FQBookPaper == other.FQBookPaper &&
 		normalizeFQTapTurn(s.FQTapTurn) == normalizeFQTapTurn(other.FQTapTurn) &&
 		normalizeFQCommentsLayout(s.FQCommentsLayout) == normalizeFQCommentsLayout(other.FQCommentsLayout) &&
 		eqBoolPtr(s.FQParaBubbles, other.FQParaBubbles, true) &&
@@ -612,6 +627,7 @@ func (s settings) equal(other settings) bool {
 		s.BrowserSideCollapsed == other.BrowserSideCollapsed &&
 		eqBoolPtr(s.BrowserRestoreSession, other.BrowserRestoreSession, true) &&
 		s.BrowserAutoPip == other.BrowserAutoPip &&
+		s.BrowserTabOwnVolume == other.BrowserTabOwnVolume &&
 		normalizeBrowserSleepMinutes(s.BrowserSleepMinutes) == normalizeBrowserSleepMinutes(other.BrowserSleepMinutes) &&
 		s.BrowserDirectPreview == other.BrowserDirectPreview &&
 		s.LinksInBrowser == other.LinksInBrowser &&
@@ -901,6 +917,7 @@ func (a *app) applySettings(s settings, load bool, file string) {
 		Stroke:  s.DanmakuStroke,
 		Opacity: s.DanmakuOpacity,
 		Area:    s.DanmakuArea,
+		OffSubs: s.DanmakuOffSubs,
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
 	a.dmMergeText = s.DanmakuMergeText
@@ -912,6 +929,8 @@ func (a *app) applySettings(s settings, load bool, file string) {
 	a.pluginThemes = normalizePluginThemes(s.PluginThemes)
 	// Restoring tabs can create MyLive players.
 	a.startupVolPct = max(0, min(100, s.StartupVolumePct))
+	a.platformVolumeMemory = s.PlatformVolumeMemory
+	a.platformVolumes = maps.Clone(s.PlatformVolumes)
 	a.liveVolumes = s.LiveVolumes
 	a.liveAnonymous = s.LiveAnonymous
 	a.browser.layout = normalizeBrowserTabLayout(s.BrowserTabLayout)
@@ -921,6 +940,13 @@ func (a *app) applySettings(s settings, load bool, file string) {
 	a.browser.sideCollapsed = s.BrowserSideCollapsed
 	a.browser.restoreSession = s.BrowserRestoreSession == nil || *s.BrowserRestoreSession
 	a.browser.autoPip = s.BrowserAutoPip
+	a.browser.ownVolume = s.BrowserTabOwnVolume
+	if load && a.settingsFile == "" { // first load only, not a backup restore
+		if a.startupVolPct > 0 {
+			s.Volume = float64(a.startupVolPct) / 100
+		}
+		a.volume, a.muted = s.Volume, s.Muted // which the first tab takes
+	}
 	a.browser.sleepMinutes = normalizeBrowserSleepMinutes(s.BrowserSleepMinutes)
 	a.browser.dyDirectPreview = s.BrowserDirectPreview
 	a.linksInBrowser = s.LinksInBrowser
@@ -932,6 +958,9 @@ func (a *app) applySettings(s settings, load bool, file string) {
 		a.browserClearPendingRestore()
 		reg = a.initPluginRegistryForSettingsFile(file, s.ProxyURL)
 		a.mode = parseModeWith(s.Mode, reg)
+		if load && a.settingsFile == "" && a.platformVolumeMemory {
+			a.volume = a.initialPlatformVolume(a.mode, a.volume)
+		}
 		if a.mode.isPlugin() {
 			a.activePluginID = a.resolvePluginID(a.mode)
 		} else {
@@ -1024,11 +1053,8 @@ func (a *app) applySettings(s settings, load bool, file string) {
 	a.muteOnStartup = s.MuteOnStartup
 	if load && a.settingsFile == "" { // first load only, not a backup restore
 		a.globalMute = a.muteOnStartup
-		if a.startupVolPct > 0 {
-			s.Volume = float64(a.startupVolPct) / 100
-		}
 	}
-	a.setVolume(s.Volume, s.Muted)
+	a.loadVolume(s.Volume, s.Muted)
 	a.pluginSpeeds = nil
 	for i := range modeCount {
 		m := appMode(i)
@@ -1134,6 +1160,7 @@ func (a *app) applySettings(s settings, load bool, file string) {
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.keepOverlay = s.KeepOverlays
 	a.revealOnSwitch = s.RevealOnSwitch
+	a.slideAlways = s.SlideAlways
 	a.keepIdleCaption = s.KeepIdleCaption
 	a.fsHideProgress = s.FSHideProgressBar
 	a.setClear(s.ClearScreen)
@@ -1148,6 +1175,7 @@ func (a *app) applySettings(s settings, load bool, file string) {
 	a.commentFindPrefs = s.CommentFind
 	a.keyHintsOff, a.keyHintTrigger = s.KeyHintsOff, parseKeyHintTrigger(s.KeyHintKey)
 	a.commentsBelow, a.commentsH, a.commentsW = s.CommentsBelow, max(0, s.CommentsHeight), max(0, s.CommentsWidth)
+	a.commentsFullW = max(0, onOff(s.CommentsFullWidth == 0, s.CommentsWidth, s.CommentsFullWidth))
 	a.threeCol, a.threeColLeftW = s.ThreeCol, max(0, s.ThreeColLeftWidth)
 	a.biliDrawerW = max(0, s.BiliDrawerWidth)
 	a.dockLabels = s.DockLabels
@@ -1182,12 +1210,12 @@ func (a *app) applySettings(s settings, load bool, file string) {
 		a.windowBounds = cloneWindowBounds(s.WindowBounds)
 	}
 	a.wheelZoom = s.WheelZoom
-	a.incognito = s.Incognito
+	a.incognito, a.incognitoSources = s.Incognito, maps.Clone(s.IncognitoSources)
 	a.refreshOnEnter = s.RefreshOnEnter
 	a.mouseGestures = s.MouseGestures
 	a.mouseSideNavigationConfigured = true
 	a.mouseSideNavigation = s.MouseSideNavigation == nil || *s.MouseSideNavigation
-	a.hub.SetPaused(a.incognito)
+	a.hub.SetPause(a.incognitoPause())
 	a.wheelZoomStep, a.wheelZoomMin, a.wheelZoomMax = s.WheelZoomStep, s.WheelZoomMin, s.WheelZoomMax
 	a.setUIFont(s.UIFont)
 	setUIBoldMax(s.UIBoldMax)
@@ -1233,6 +1261,7 @@ func (a *app) applySettings(s settings, load bool, file string) {
 	a.fqPageAnimation = fqChoiceValue(fqPageAnimations, s.FQPageAnimation)
 	a.fqPageMode = normalizeFQPageMode(s.FQPageMode)
 	a.fqSpineStyle = normalizeFQSpineStyle(s.FQSpineStyle)
+	a.fqBookPaper = s.FQBookPaper
 	a.fqTapTurn = normalizeFQTapTurn(s.FQTapTurn)
 	a.settingsSave.fqCommentsLayout = normalizeFQCommentsLayout(s.FQCommentsLayout)
 	a.settingsSave.fqParaBubblesOff = s.FQParaBubbles != nil && !*s.FQParaBubbles
@@ -1330,6 +1359,7 @@ func (a *app) current() settings {
 		browserSavedActive int
 		browserSavedWins   []browserSavedWindow
 	)
+	volume, muted := a.savedVolume()
 	if a.browser.on && a.browser.restoreSession {
 		browserSavedTabs, browserSavedGroups, browserSavedActive = a.browserExportSavedSession()
 		browserSavedWins = a.exportSavedWindows()
@@ -1358,15 +1388,18 @@ func (a *app) current() settings {
 		DanmakuStroke:       dm.Stroke,
 		DanmakuOpacity:      dm.Opacity,
 		DanmakuArea:         dm.Area,
+		DanmakuOffSubs:      dm.OffSubs,
 		DanmakuMerge:        dmMerge,
 		DanmakuMergeText:    a.dmMergeText,
 		DanmakuOverBars:     a.dmOverBars,
 		DanmakuBlock:        a.dmBlock,
 		Quality:             a.quality,
 		LiveQuality:         a.liveQuality,
-		Volume:              a.volume,
-		StartupVolumePct:    a.startupVolPct,
-		LiveVolumes:         a.liveVolumes,
+		Volume:              volume,
+		StartupVolumePct:     a.startupVolPct,
+		PlatformVolumeMemory: a.platformVolumeMemory,
+		PlatformVolumes:      maps.Clone(a.platformVolumes),
+		LiveVolumes:          a.liveVolumes,
 		PlaybackSpeed:       playbackSpeed,
 		SystemMediaControls: func() *bool {
 			if !a.systemMediaControlsOff {
@@ -1390,7 +1423,7 @@ func (a *app) current() settings {
 		VolumeMax:             a.volumeMaxPct,
 		SpeedStep:             a.playSpeedStep(),
 		BoostRate:             onOff(boostRate == defaultBoostRate, 0, boostRate),
-		Muted:                 a.muted,
+		Muted:                 muted,
 		MuteOnStartup:         a.muteOnStartup,
 		AutoUpdate:            a.upd.auto,
 		AutoDownloadUpdate:    a.upd.autoDownload,
@@ -1466,6 +1499,7 @@ func (a *app) current() settings {
 		BiliRightDouble:       string(a.biliRight[1]),
 		KeepOverlays:          a.keepOverlay,
 		RevealOnSwitch:        a.revealOnSwitch,
+		SlideAlways:           a.slideAlways,
 		KeepIdleCaption:       a.keepIdleCaption,
 		FSHideProgressBar:     a.fsHideProgress,
 		ClearScreen:           a.clear,
@@ -1485,6 +1519,7 @@ func (a *app) current() settings {
 		CommentsBelow:         a.commentsBelow,
 		CommentsHeight:        a.commentsH,
 		CommentsWidth:         a.commentsW,
+		CommentsFullWidth:     onOff(a.commentsFullW <= 0 && a.commentsW > 0, -1, a.commentsFullW),
 		ThreeCol:              a.threeCol,
 		ThreeColLeftWidth:     a.threeColLeftW,
 		BiliDrawerWidth:       a.biliDrawerW,
@@ -1513,6 +1548,7 @@ func (a *app) current() settings {
 		WindowBounds:          a.savedMainWindowBounds(),
 		WheelZoom:             a.wheelZoom,
 		Incognito:             a.incognito,
+		IncognitoSources:      maps.Clone(a.incognitoSources),
 		RefreshOnEnter:        a.refreshOnEnter,
 		RefreshSavesProgress:  a.refreshSavesProgress,
 		EscapeRefresh:         a.escapeRefresh,
@@ -1566,6 +1602,7 @@ func (a *app) current() settings {
 		FQPageAnimation:        a.fqPageAnimation,
 		FQPageMode:             onOff(fqMode == fqDefaultPageMode, "", fqMode),
 		FQSpineStyle:           onOff(fqSpineStyle == fqDefaultSpineStyle, "", fqSpineStyle),
+		FQBookPaper:            a.fqBookPaper,
 		FQTapTurn:              onOff(fqTapTurn == fqDefaultTapTurn, "", fqTapTurn),
 		FQCommentsLayout:       onOff(fqCommentsLayout == fqDefaultCommentsLayout, "", fqCommentsLayout),
 		FQParaBubbles:          fqParaBubbles,
@@ -1587,6 +1624,7 @@ func (a *app) current() settings {
 		BrowserSideCollapsed:   a.browser.sideCollapsed,
 		BrowserRestoreSession:  onOff(a.browser.restoreSession, (*bool)(nil), new(false)),
 		BrowserAutoPip:         a.browser.autoPip,
+		BrowserTabOwnVolume:    a.browser.ownVolume,
 		BrowserSleepMinutes:    normalizeBrowserSleepMinutes(a.browser.sleepMinutes),
 		BrowserDirectPreview:   a.browser.dyDirectPreview,
 		LinksInBrowser:         a.linksInBrowser,
@@ -1711,6 +1749,7 @@ func (s settings) clone() settings {
 	s.MutedVideos = slices.Clone(s.MutedVideos)
 	s.LiveRoomDelays = maps.Clone(s.LiveRoomDelays)
 	s.LiveVolumes = maps.Clone(s.LiveVolumes)
+	s.PlatformVolumes = maps.Clone(s.PlatformVolumes)
 	s.BrowserQuickPins = slices.Clone(s.BrowserQuickPins)
 	s.ChannelUses = maps.Clone(s.ChannelUses)
 	s.BrowserSavedTabs = slices.Clone(s.BrowserSavedTabs)
@@ -1744,6 +1783,7 @@ func (a *app) saveSettings() {
 			return
 		}
 	}
+	a.syncChanged()
 	s = s.clone()
 	a.saved = s
 	a.settingsRev++
@@ -1946,7 +1986,7 @@ var settingsKeyScopes = []struct {
 	{"window", "全局与切模式"},
 	{"player", "通用播放"},
 	{"short", "抖音 · TikTok"},
-	{"hongguo", "红果短剧"},
+	{"hongguo", "红果"},
 	{"bili", "哔哩哔哩"},
 	{"fanqie", "番茄阅读"},
 }
@@ -1989,7 +2029,7 @@ func keyGroupScope(title string) string {
 		return "player"
 	case "抖音 / TikTok", "本地视频":
 		return "short"
-	case "红果短剧":
+	case "红果":
 		return "hongguo"
 	case "哔哩哔哩":
 		return "bili"
@@ -2918,7 +2958,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 		})
 
 	case modeHongguo:
-		a.settingsModeCard(s, modeHongguo, "红果短剧 · 播放与浏览", isCurrent, false, func() {
+		a.settingsModeCard(s, modeHongguo, "红果 · 播放与浏览", isCurrent, false, func() {
 			a.hgAccountSettingsRow(c, s.row)
 			a.startPageRow(c, s.row, modeHongguo)
 			s.row("播放页鼠标滚轮", "按住 Alt 滚动可临时切换操作", func() {
@@ -3061,6 +3101,16 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			}
 			s.row("稍后再看播完移出", biliWatchLaterDropNote, func() {
 				ui.Switch(c.Key("biliWatchLaterDrop"), &a.settingsSave.biliWatchLaterDrop).Label(tl("稍后再看播完移出开关"))
+			})
+			s.row("推荐与屏蔽管理", "管理已拉黑的 UP 主与减少推荐的内容", func() {
+				b := a.ensureBili()
+				a.biliFilterManageButton(c, b, "settings")
+				if b != nil && b.filterOpen {
+					a.settingsOpen = false
+					if a.mode != modeBili {
+						a.switchMode(modeBili)
+					}
+				}
 			})
 			sponsorPill := onOff(a.sponsor.ready(), "已开启", "未开启")
 			s.disclosure("sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾，兼容 SponsorBlock 协议", sponsorPill, a.sponsor.ready(), &a.settingsSponsorOpen, func() {
@@ -3237,6 +3287,22 @@ func (a *app) settingsChannelsBody(s *settingsUI, includeAccounts bool) {
 				a.applyIncognito()
 			}
 		})
+		pill := ""
+		if n := len(a.incognitoSources); n > 0 {
+			pill = fmt.Sprintf("%d 个单独设置", n)
+		}
+		s.disclosure("incognito-sources", "按平台单独设置", "只给某个平台开启或关闭无痕模式，其余跟随上面的总开关", pill, pill != "", &a.hubUI.incognitoOpen, func() {
+			for _, src := range a.allHubSources() {
+				label := a.hubSourceLabel(src)
+				_, own := a.incognitoSources[src]
+				s.row(label, onOff(own, "已单独设置，不随总开关变化", ""), func() {
+					on := a.incognitoFor(src)
+					if ui.Switch(c.Key("incognito:"+string(src)), &on).Label(tl(fmt.Sprintf("%s 无痕模式", label))).Changed() {
+						a.setIncognitoFor(src, on)
+					}
+				})
+			}
+		})
 	})
 	s.group("搜索历史", func() {
 		a.settingsSearchRetentionRows(s)
@@ -3297,6 +3363,11 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 			s.seg("startupVolume", "启动音量选择", cur, []string{"记住上次", "固定音量"}, func(v string) {
 				a.startupVolPct = onOff(v == "固定音量", 50, 0)
 			})
+		})
+		s.row("分平台记忆音量", "开启后分别记住抖音、B 站、红果、YouTube、TikTok 及 MyLive 各直播平台最后一次手动调节的音量，临时静音不会覆盖它", func() {
+			if ui.Switch(c.Key("platformVolumeMemory"), &a.platformVolumeMemory).Label(tl("分平台记忆音量开关")).Changed() {
+				a.saveSettings()
+			}
 		})
 		if a.startupVolPct > 0 {
 			s.row("固定启动音量", "不改变当前播放音量。开启启动时静音后，取消静音时生效", func() {
@@ -3428,6 +3499,9 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 				ui.Switch(c.Key("keepIdleCaption"), &a.keepIdleCaption).Label(tl("空闲时保留标题开关"))
 			})
 		}
+		s.row("系统关闭动画时保留上下滑动", "系统关闭「动画效果」或开启「减弱动态效果」时，抖音用滚轮或 ↑ / ↓ 切换视频仍整页滑动。默认跟随系统，直接切换", func() {
+			ui.Switch(c.Key("slideAlways"), &a.slideAlways).Label(tl("系统关闭动画时保留上下滑动开关"))
+		})
 		s.row("全屏隐藏进度条", "全屏播放时，控制栏隐藏后不再显示画面底部的细进度条。动一下鼠标，控制栏和进度条照常出现", func() {
 			ui.Switch(c.Key("fsHideProgress"), &a.fsHideProgress).Label(tl("全屏隐藏进度条开关"))
 		})
@@ -3499,7 +3573,7 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 		s.row("封面快捷预览右键 / 中键放大", "开启后，在抖音封面快捷预览中右键单击切换窗口内铺满，中键单击切换系统全屏放大；滚轮缩放、拖拽平移与双击还原始终可用", func() {
 			ui.Switch(c.Key("dyCoverPreviewMouse"), &a.dyPreview.mouseZoom).Label(tl("封面快捷预览右键中键放大开关"))
 		})
-		s.row("播放画面鼠标滚轮", "抖音与 TikTok 播放画面上滚动滚轮的作用，左右分控以画面中线为界；按住 Alt 滚动临时改为另一种操作，评论区等画面外的区域照常滚动", func() {
+		s.row("播放画面鼠标滚轮", "抖音与 TikTok 播放画面上滚动滚轮的作用，左右或上下分控以画面中线为界；按住 Alt 滚动临时改为另一种操作，评论区等画面外的区域照常滚动", func() {
 			labels := make([]string, len(stageWheels))
 			for i, w := range stageWheels {
 				labels[i] = w.label
@@ -3848,8 +3922,11 @@ func (a *app) settingsLookBody(s *settingsUI) {
 				ui.Switch(c.Key("fullScreenMaximized"), &a.fullScreenMaximized).Label(tl("全屏时使用最大化窗口形态"))
 			})
 		}
+		a.appIconRow(s)
 		if a.showTaskMgrSettings() {
 			a.taskMgrSettingsSection(s)
+		} else {
+			a.taskMgrIconRow(s)
 		}
 		s.row("启用系统媒体控制", "向 Windows SMTC、macOS Now Playing 与 Linux MPRIS 上报正在播放信息，并响应多媒体键。关闭后立即清理系统媒体会话", func() {
 			on := !a.systemMediaControlsOff
@@ -3896,6 +3973,12 @@ func (a *app) settingsLookBody(s *settingsUI) {
 				a.browser.restoreSession = on
 				a.saveSettings()
 				a.redraw()
+			}
+		})
+		s.row("标签页独立音量", "在播放器里调音量或静音，只影响当前标签页，右键菜单的「标签页音量」也直接设置它。新标签页从固定启动音量开始，没有指定时用开启这一项时的音量。关闭时所有标签页的音量一起变", func() {
+			on := a.browser.ownVolume
+			if ui.Switch(c.Key("browserTabOwnVolume"), &on).Label(tl("标签页独立音量开关")).Changed() {
+				a.setTabsOwnVolume(on)
 			}
 		})
 		s.row("切走播放标签时自动弹出小窗", "切换到其他标签页时，自动将当前正在播放的视频弹出为悬浮小窗", func() {
@@ -4125,13 +4208,16 @@ func (a *app) settingsKeysBody(s *settingsUI) {
 		})
 	}
 	if activeScope == "all" {
-		if manifests := a.pluginManifests(); len(manifests) > 0 && matches("插件快捷键与滚轮", "为已安装的插件单独设置播放时的 ↑/↓ 方向键与画面滚轮行为，默认跟随插件与全局设置", pluginTimelineWheelNote) {
+		const note = "为已安装的插件单独设置播放时的 ↑/↓ 方向键与画面滚轮行为，默认跟随插件与全局设置"
+		if manifests := a.pluginManifests(); len(manifests) > 0 && matches("插件快捷键与滚轮", note, pluginTimelineWheelNote) {
 			matchedAny = true
 			s.group("插件快捷键与滚轮", func() {
+				ui.Text(c, tl(note)).FontSize(12).TextColor(pal.muted).Padding(11, 16, 11, 16)
+				s.rows++
 				for _, m := range manifests {
-					m := m
-					note := onOff(m.Layout == plugin.LayoutTimeline, pluginTimelineWheelNote, "为已安装的插件单独设置播放时的 ↑/↓ 方向键与画面滚轮行为，默认跟随插件与全局设置")
-					s.row(pluginDisplayLabel(m), note, func() {
+					s.row(pluginDisplayLabel(m), onOff(m.Layout == plugin.LayoutTimeline, pluginTimelineWheelNote, ""), nil)
+					// Under the name: beside it, the three choices leave it no room (#1648).
+					ui.Box(c.Key("keys-plg-box-"+m.ID)).Padding(0, 16, 14, 16).Children(func() {
 						a.pluginInputControlRow(c, "keys-plg-in-"+m.ID, m.ID)
 					})
 				}

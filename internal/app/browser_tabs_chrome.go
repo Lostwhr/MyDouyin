@@ -187,16 +187,20 @@ func (a *app) browserWindowKeys(c *ui.Context, modalOpen, textFocused bool) {
 	})
 	inputFocused := textFocused || c.Focused(a.browser.switcherBox) || c.Focused(a.browser.groupRenameBox)
 	if !inputFocused {
-		c.OnWindowShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoBack()
-			}
-		})
-		c.OnWindowShortcut(ui.Cmd, ui.KeyBracketRight, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoForward()
-			}
-		})
+		if !a.customKey(keyCombo{ui.Cmd, ui.KeyBracketLeft}) {
+			c.OnWindowShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoBack()
+				}
+			})
+		}
+		if !a.customKey(keyCombo{ui.Cmd, ui.KeyBracketRight}) {
+			c.OnWindowShortcut(ui.Cmd, ui.KeyBracketRight, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoForward()
+				}
+			})
+		}
 		if a.sideNavigationEnabled() {
 			c.OnWindowShortcut(0, ui.KeyForward, func() {
 				if !c.ShortcutRepeated() {
@@ -212,25 +216,33 @@ func (a *app) browserTabKeys(c *ui.Context, textFocused bool) {
 	if !a.browser.on || a.browser.groupRenameID != 0 {
 		return
 	}
-	for idx := range 9 {
-		i := idx
-		c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), func() {
-			if !c.ShortcutRepeated() {
-				a.jumpBrowserTabIndex(i)
+	for i := range 9 {
+		for _, k := range a.bound(actBrowserTab1 + keyActionID(i)).combos {
+			if textFocused && k.mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
+				continue
 			}
-		})
+			c.OnShortcut(k.mods, k.key, func() {
+				if !c.ShortcutRepeated() {
+					a.jumpBrowserTabIndex(i)
+				}
+			})
+		}
 	}
 	if !textFocused && !c.Focused(a.browser.switcherBox) && !c.Focused(a.browser.groupRenameBox) {
-		c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoBack()
-			}
-		})
-		c.OnShortcut(ui.Cmd, ui.KeyBracketRight, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoForward()
-			}
-		})
+		if !a.customKey(keyCombo{ui.Cmd, ui.KeyBracketLeft}) {
+			c.OnShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoBack()
+				}
+			})
+		}
+		if !a.customKey(keyCombo{ui.Cmd, ui.KeyBracketRight}) {
+			c.OnShortcut(ui.Cmd, ui.KeyBracketRight, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoForward()
+				}
+			})
+		}
 		if a.sideNavigationEnabled() {
 			c.OnShortcut(0, ui.KeyForward, func() {
 				if !c.ShortcutRepeated() {
@@ -641,12 +653,12 @@ func (a *app) browserTabTooltip(t *browserTab, title string) string {
 	return title
 }
 
-func browserTabMuteTooltip(t *browserTab) string {
+func (a *app) browserTabMuteTooltip(t *browserTab) string {
 	if t != nil && t.muted {
 		return tl("取消静音标签页")
 	}
-	if scale := browserTabVolumeScale(t); scale < 0.999 {
-		return fmt.Sprintf("%s (%d%%)", tl("静音标签页"), int(math.Round(scale*100)))
+	if v := a.tabVolume(t); math.Abs(v-1) > 0.001 {
+		return fmt.Sprintf("%s (%d%%)", tl("静音标签页"), int(math.Round(v*100)))
 	}
 	return tl("静音标签页")
 }
@@ -676,11 +688,14 @@ func (a *app) browserTabContextMenu(m *ui.Menu, t *browserTab) {
 		a.muteOtherBrowserTabs(t.id)
 	}
 	if t.kind == browserTabMode {
-		curScale := browserTabVolumeScale(t)
-		m.Submenu(tl("标签页音量"), func(sub *ui.Menu) {
+		cur, title, near := a.tabVolume(t), tl("标签页音量"), 0.05
+		if a.tabsOwnVolume() { // the players set it to any percentage, not the presets alone
+			title, near = rawStr(fmt.Sprintf("%s · %d%%", title, int(math.Round(cur*100)))), 0.005
+		}
+		m.Submenu(title, func(sub *ui.Menu) {
 			for _, preset := range browserTabVolumePresets {
 				p := preset
-				if sub.Item(rawStr(p.label)).Radio(!t.muted && math.Abs(curScale-p.scale) < 0.05).Chosen() {
+				if sub.Item(rawStr(p.label)).Radio(!t.muted && math.Abs(cur-p.scale) < near).Chosen() {
 					a.setBrowserTabVolumeScale(t.id, p.scale)
 				}
 			}
@@ -1086,7 +1101,7 @@ func (a *app) browserTabMuteBadge(c *ui.Context, key string, t *browserTab, cs c
 	muteLabel := onOff(t.muted, "取消静音标签页", "静音标签页")
 	mb := ui.ButtonBase(c.Key(key)).Absolute().
 		Top(1).Right(1).Size(18, 18).Radius(9).Center().ZIndex(2).
-		FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(browserTabMuteTooltip(t))).
+		FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(a.browserTabMuteTooltip(t))).
 		Border(1, pal.hairline)
 	mb.Background(onOff(mb.Hovered(), cs.dropPillHov, pal.popover))
 	mb.Children(func() {
@@ -1430,7 +1445,7 @@ func (a *app) browserTopTabBar(c *ui.Context, floating bool) {
 					} else if playing || t.muted {
 						muteLabel := onOff(t.muted, "取消静音标签页", "静音标签页")
 						mb := ui.ButtonBase(c.Key(fmt.Sprintf("btab-mute-%d", t.id))).Size(22, 22).Center().Radius(11).
-							Shrink(0).FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(browserTabMuteTooltip(t)))
+							Shrink(0).FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(a.browserTabMuteTooltip(t)))
 						if mb.Hovered() {
 							mb.Background(cs.btnHover)
 						} else if playing && !t.muted {
@@ -1631,7 +1646,7 @@ func (a *app) browserSideTabBar(c *ui.Context, floating bool) {
 							muteLabel := onOff(t.muted, "取消静音标签页", "静音标签页")
 							mb := ui.ButtonBase(c.Key(fmt.Sprintf("bstab-pin-mute-%d", t.id))).Absolute().
 								Top(1).Right(1).Size(18, 18).Radius(9).Center().ZIndex(2).
-								FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(browserTabMuteTooltip(t))).
+								FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(a.browserTabMuteTooltip(t))).
 								Border(1, pal.hairline)
 							mb.Background(onOff(mb.Hovered(), pal.press, pal.popover))
 							mb.Children(func() {
@@ -1801,7 +1816,7 @@ func (a *app) browserSideTabBar(c *ui.Context, floating bool) {
 						if playing || t.muted {
 							muteLabel := onOff(t.muted, "取消静音标签页", "静音标签页")
 							mb := ui.ButtonBase(c.Key(fmt.Sprintf("bstab-mute-%d", t.id))).Size(22, 22).Center().Radius(11).
-								Shrink(0).FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(browserTabMuteTooltip(t)))
+								Shrink(0).FocusRing(false).Label(tl(muteLabel)).Tooltip(rawStr(a.browserTabMuteTooltip(t)))
 							if mb.Hovered() {
 								mb.Background(pal.press)
 							} else if playing && !t.muted {

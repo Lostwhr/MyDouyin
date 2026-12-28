@@ -485,7 +485,6 @@ func (a *app) biliOpenLiveLine(lp *biliLivePlayer, first int, audioOnly bool) {
 				lp.pl.pause()
 				return
 			}
-			volumeNow.Store(a.loudness())
 			lp.pl.vp.Play()
 			lp.applyVolume(a.sound(modeBili))
 			if lp.pl.live != nil {
@@ -685,7 +684,6 @@ func (a *app) biliToggleLivePlay() {
 			lp.pl.live.Pause()
 		}
 	} else {
-		volumeNow.Store(a.loudness())
 		lp.pl.vp.Play()
 		lp.applyVolume(a.sound(modeBili))
 		if lp.pl.live != nil {
@@ -1319,7 +1317,7 @@ func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
 	btn := iconButton(c.Key("blive-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
 	a.volumeMenu(c, "blive-volume-menu", btn, &lp.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, "blive-volume", "音量大小", a.loudness(), &a.bar().held); ok {
-			a.setVolume(v, false)
+			a.setVolumeManually(v, false)
 			lp.applyVolume(a.sound(modeBili))
 		}
 		m := iconButton(c.Key("blive-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)

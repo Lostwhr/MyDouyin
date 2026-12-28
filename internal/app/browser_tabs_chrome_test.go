@@ -696,22 +696,22 @@ func TestBrowserTabsVolumeTooltipAndNavButtons(t *testing.T) {
 	a.pages = append(a.pages, sub)
 
 	// Volume tooltip reflects active non-100% scale when unmuted.
-	if got := browserTabMuteTooltip(t1); got != "静音标签页" {
+	if got := a.browserTabMuteTooltip(t1); got != "静音标签页" {
 		t.Fatalf("default volume tooltip = %q, want 静音标签页", got)
 	}
 	a.setBrowserTabVolumeScale(t1.id, 0.5)
-	if got := browserTabMuteTooltip(t1); got != "静音标签页 (50%)" {
+	if got := a.browserTabMuteTooltip(t1); got != "静音标签页 (50%)" {
 		t.Fatalf("50%% volume tooltip = %q, want 静音标签页 (50%%)", got)
 	}
 	t1.muted = true
-	if got := browserTabMuteTooltip(t1); got != "取消静音标签页" {
+	if got := a.browserTabMuteTooltip(t1); got != "取消静音标签页" {
 		t.Fatalf("muted tooltip = %q, want 取消静音标签页", got)
 	}
 	a.setBrowserTabVolumeScale(t1.id, 0.75)
 	if t1.muted {
 		t.Fatal("setting volume scale should unmute tab")
 	}
-	if got := browserTabMuteTooltip(t1); got != "静音标签页 (75%)" {
+	if got := a.browserTabMuteTooltip(t1); got != "静音标签页 (75%)" {
 		t.Fatalf("75%% volume tooltip = %q, want 静音标签页 (75%%)", got)
 	}
 
@@ -968,9 +968,9 @@ func TestBrowserTabsShortcutsKeyGroupAndScope(t *testing.T) {
 	for _, g := range keyGroups {
 		if g.title == "浏览器标签页" {
 			found = true
-			// #1209: what was fixed binds now, but ⌘1–9 and ⌘[ ⌘].
-			if len(g.fixed) != 2 || len(g.acts) != 10 {
-				t.Fatalf("浏览器标签页 keyGroup has %d fixed entries and %d actions, want 2 and 10", len(g.fixed), len(g.acts))
+			// #1209, #1649: what was fixed binds now, but ⌘[ ⌘].
+			if len(g.fixed) != 1 || len(g.acts) != 19 {
+				t.Fatalf("浏览器标签页 keyGroup has %d fixed entries and %d actions, want 1 and 19", len(g.fixed), len(g.acts))
 			}
 			break
 		}

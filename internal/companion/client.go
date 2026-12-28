@@ -18,9 +18,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/coder/websocket"
-
 	"douyin/internal/hub"
+
+	"github.com/coder/websocket"
 )
 
 // Pairing is what the TV keeps of a pairing.
@@ -495,10 +495,12 @@ func (c *Client) Import(ctx context.Context, files []File) (ImportResult, error)
 	return out, err
 }
 
-// SyncHistory sends the TV's timeline and returns the desktop's merged one.
-func (c *Client) SyncHistory(ctx context.Context, items []hub.Item) ([]hub.Item, error) {
-	out, err := c.SyncHistoryAndBookmarks(ctx, items, nil)
-	return out.Items, err
+// SyncHistory sends the client's history sync (timeline, deletions, bookmarks,
+// bookmark tombstones and 红果追剧 file) and returns the merged one.
+func (c *Client) SyncHistory(ctx context.Context, in HistorySync) (HistorySync, error) {
+	var out HistorySync
+	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", in, &out)
+	return out, err
 }
 
 // SyncHistoryAndBookmarks exchanges watch progress and 收藏追剧 / 本地收藏
@@ -522,9 +524,7 @@ func (c *Client) SyncHistoryAll(ctx context.Context, items, bookmarks []hub.Item
 	if len(hongguo) > 0 {
 		in.Hongguo = json.RawMessage(hongguo)
 	}
-	var out HistorySync
-	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", in, &out)
-	return out, err
+	return c.SyncHistory(ctx, in)
 }
 
 // YTPrepare has the desktop sign a YouTube stream.

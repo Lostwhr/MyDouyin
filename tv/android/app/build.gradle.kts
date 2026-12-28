@@ -55,6 +55,15 @@ android {
     }
 
     signingConfigs {
+        // This fork ships debug APKs with a fixed key kept in the repo so
+        // sideloaded upgrades can overwrite earlier fork builds instead of
+        // failing with INSTALL_FAILED_UPDATE_INCOMPATIBLE on fresh CI runners.
+        getByName("debug") {
+            storeFile = rootProject.file("fork-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         if (keystore.isNotEmpty()) {
             create("release") {
                 storeFile = rootProject.file(keystore.getProperty("storeFile"))

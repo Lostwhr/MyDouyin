@@ -535,6 +535,7 @@ func cloneWorkDetail(wd WorkDetail) WorkDetail {
 		TotalEpisodeCount:   wd.TotalEpisodeCount,
 		EpisodeProgressText: strings.Clone(wd.EpisodeProgressText),
 		Variants:            vars,
+		Related:             cloneCatalogCards(wd.Related),
 		Tags:                cloneTagLinks(wd.Tags),
 		Social:              cloneNoteSocial(wd.Social),
 	}
@@ -648,6 +649,7 @@ func cloneLineOption(lo LineOption) LineOption {
 		PlaySessionID:    strings.Clone(lo.PlaySessionID),
 		Subtitles:        cloneSubtitleTracks(lo.Subtitles),
 		AudioTracks:      cloneAudioTracks(lo.AudioTracks),
+		MediaTransform:   lo.MediaTransform.Clone(),
 		PreviewSprites:   clonePreviewSprites(lo.PreviewSprites),
 		Storyboard:       clonePreviewSprites(lo.Storyboard),
 		Thumbnails:       clonePreviewSprites(lo.Thumbnails),
@@ -687,6 +689,7 @@ func cloneResolvedStream(rs ResolvedStream) ResolvedStream {
 		Label:               strings.Clone(rs.Label),
 		Headers:             cloneStringMap(rs.Headers),
 		SniffContainerMagic: rs.SniffContainerMagic,
+		MediaTransform:      rs.MediaTransform.Clone(),
 		EpisodeID:           strings.Clone(rs.EpisodeID),
 		EpisodeToken:        strings.Clone(rs.EpisodeToken),
 		DisplayName:         strings.Clone(rs.DisplayName),

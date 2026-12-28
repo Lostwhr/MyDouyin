@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -109,10 +110,33 @@ func (m *ttMode) err(err error) error {
 		return err
 	case errors.Is(err, tiktok.ErrNeedLogin):
 		return ErrNeedLogin("TikTok 需要登录：请导入 Cookie，或用电脑端「客厅伴侣」同步登录")
+	case errors.Is(err, tiktok.ErrEmptyReply):
+		return ErrUpstream(errors.New("TikTok 没有返回内容，请稍后重试。一直这样的话，换一个海外节点或登录 TikTok 再试"))
 	case errors.Is(err, tiktok.ErrVerify):
 		return ErrNeedCompanion("TikTok 要求人机验证：请在配对的电脑上打开 MyDouyin 刷一下 TikTok，过了验证再试")
 	}
 	return overseasErr(m.e, "TikTok", err)
+}
+
+// readErr is err, except that a verification asked of this device's own page
+// is passed here, as Douyin's is (dyMode.readErr, #1616).
+func (m *ttMode) readErr(err error) error {
+	if ve, ok := errors.AsType[*tiktok.VerifyError](err); ok && m.e.bridge.Connected() && m.e.companion() == nil {
+		return &Error{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "need_verify",
+			Message: "TikTok 要求先完成验证：在本机打开 TikTok 页面完成验证后会自动重试",
+			Action:  ActionRetry,
+			Verify:  &VerifyChallenge{PageURL: webHome["tiktok"], ProbeURL: ve.URL},
+		}
+	}
+	return m.err(err)
+}
+
+// Verified is told the user passed TikTok's verification in the app's page.
+func (m *ttMode) Verified(context.Context) error {
+	m.c.SyncCookies()
+	return nil
 }
 
 var ttChannels = []ChannelTab{
@@ -264,11 +288,65 @@ func (m *ttMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 func (m *ttMode) Comments(ctx context.Context, id, cursor string) (CommentPage, error) {
 	cs, next, err := m.notes.page(ctx, "comments:"+id, cursor, func() dy.Pager[dy.Comment] { return m.c.Comments(id) })
 	if err != nil {
-		return CommentPage{}, m.err(err)
+		return CommentPage{}, m.readErr(err)
 	}
 	out := shortComments(m.e, ModeTikTok, cs, next)
 	out.CanPost = true
 	return out, nil
+}
+
+func (m *ttMode) CommentReplies(ctx context.Context, id, replyID, cursor string) (CommentPage, error) {
+	cs, next, err := m.notes.page(ctx, "replies:"+id+":"+replyID, cursor, func() dy.Pager[dy.Comment] { return m.c.Replies(id, replyID) })
+	if err != nil {
+		return CommentPage{}, m.readErr(err)
+	}
+	return shortComments(m.e, ModeTikTok, cs, next), nil
+}
+
+// TranslateTexts asks for the one-line texts at once, and for a text with
+// line breaks, which that would lose, by itself, as the desktop's
+// ttBatchTranslator.
+func (m *ttMode) TranslateTexts(_ context.Context, texts []string) ([]string, error) {
+	target := m.translateTarget()
+	out := make([]string, len(texts))
+	var at []int
+	var lines []tiktok.SubtitleCue
+	for i, text := range texts {
+		if !strings.ContainsAny(text, "\r\n") {
+			at, lines = append(at, i), append(lines, tiktok.SubtitleCue{Text: text})
+		}
+	}
+	translated, firstErr := m.c.TranslateCues(lines, target)
+	for i, cue := range translated {
+		if cue.Text != lines[i].Text {
+			out[at[i]] = cue.Text
+		}
+	}
+	for i, text := range texts {
+		if out[i] != "" || !strings.ContainsAny(text, "\r\n") {
+			continue
+		}
+		one, err := m.c.TranslateText(text, target)
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		out[i] = one
+	}
+	if strings.Join(out, "") == "" {
+		return nil, m.err(firstErr)
+	}
+	return out, nil
+}
+
+// translateTarget is the Chinese the region reads.
+func (m *ttMode) translateTarget() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.region == "TW" || m.region == "HK" {
+		return "zh-TW"
+	}
+	return "zh-CN"
 }
 
 func (m *ttMode) PostComment(_ context.Context, req CommentPostRequest) (Comment, error) {
@@ -340,12 +418,7 @@ func (m *ttMode) subtitles(scope *PlayScope, v dy.Video) []Subtitle {
 	if len(v.Subtitles) == 0 {
 		return out
 	}
-	target := "zh-CN"
-	m.mu.Lock()
-	if m.region == "TW" || m.region == "HK" {
-		target = "zh-TW"
-	}
-	m.mu.Unlock()
+	target := m.translateTarget()
 	fetch := func(tr dy.SubtitleTrack) ([]tiktok.SubtitleCue, error) { return m.c.FetchSubtitle(tr.URL) }
 	best := tiktok.PickSubtitleTrack(v.Subtitles, "zh-Hans")
 	if tr := v.Subtitles[best]; !isChineseLang(tr.Lang) {

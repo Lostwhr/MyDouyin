@@ -103,6 +103,8 @@ func (a *app) browserBootstrapInitialTab() {
 	a.browserCaptureCurrentIntoTab(tab)
 	a.browser.tabs = []*browserTab{tab}
 	a.browser.activeID = id
+	a.browser.mainVolume = a.volume
+	a.keepTabVolume()
 }
 
 func (a *app) browserTabHasSession(t *browserTab) bool {
@@ -287,13 +289,7 @@ func (a *app) browserCaptureStage(t *browserTab) {
 	if t == nil || t.kind != browserTabMode || a.split.on {
 		return
 	}
-	var m modeMemory
-	switch {
-	case a.videoFull():
-		m.stage, m.theaterPrev = modeStageFullScreen, a.theaterPrev
-	case a.theater && !a.autoTheater:
-		m.stage = modeStageTheater
-	}
+	m := a.playerStage()
 	if m.stage != modeStageNormal && a.canRestoreModeStage() {
 		t.stage = m
 	} else {
@@ -1747,6 +1743,7 @@ func (a *app) activateBrowserTab(id uint64) {
 
 	a.browserClearTransientUI()
 	a.browser.activeID = next.id
+	a.takeTabVolume(next)
 	a.browserFollowBackground()
 
 	if next.kind == browserTabNew {
@@ -1848,6 +1845,7 @@ func (a *app) closeBrowserTab(id uint64) {
 		}
 		a.browser.tabs = []*browserTab{nt}
 		a.browser.activeID = nt.id
+		a.takeTabVolume(nt)
 		a.sheet = nil
 		a.applyModeStage(modeMemory{})
 		a.releaseIdleWebViews()
@@ -2673,7 +2671,6 @@ func (a *app) browserCloneTabContext(src, dst *browserTab) {
 		}
 		dl.layout = sl.layout
 		dl.platformFilter = sl.platformFilter
-		dl.groupFilter = sl.groupFilter
 		dl.onlyLive = sl.onlyLive
 
 	case modeXimalaya:
@@ -2824,7 +2821,7 @@ func (a *app) postTab(s any, fn func()) {
 		played := a.browserTabPlaying(t)
 		a.browserWithTab(t, fn)
 		if !played && a.browserTabPlaying(t) {
-			a.browserApplyTabVolume(t) // fn knows the shown tab's only
+			a.browserApplyTabVolume(t) // silent while in the tray (trayHushed)
 			a.browserFollowBackground()
 		}
 	})
@@ -2839,7 +2836,7 @@ func (a *app) browserBackgroundTabOf(s any) *browserTab {
 			continue
 		}
 		switch s {
-		case t.bili, t.yt, t.hg, t.rr, t.tv, t.plugin:
+		case t.bili, t.yt, t.hg, t.fq, t.rr, t.tv, t.xm, t.plugin:
 			return t
 		}
 	}
@@ -2852,6 +2849,10 @@ func (a *app) browserBackgroundTabOf(s any) *browserTab {
 func (a *app) browserWithTab(t *browserTab, fn func()) {
 	defer swapIn(&a.mainVideo, nativeSurface{})()
 	defer swapIn(&a.slide, a.slide)()
+	if a.tabsOwnVolume() {
+		defer swapIn(&a.volume, a.ownTabVolume(t))()
+		defer swapIn(&a.muted, t.muted)()
+	}
 	switch t.mode {
 	case modeBili:
 		defer swapIn(&a.bili, t.bili)()

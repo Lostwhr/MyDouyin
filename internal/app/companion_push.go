@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"douyin/internal/companion"
-	"douyin/internal/hub"
 	"douyin/internal/plugin"
 )
 
@@ -28,21 +27,22 @@ func companionPushFiles(ctx context.Context, pluginIDs []string, reg *plugin.Reg
 	if reg == nil {
 		return files, nil
 	}
-	bundles, err := reg.ExportExternal()
+	return appendPluginPackages(files, reg)
+}
+
+// appendPluginPackages adds the plugins installed on this computer to files.
+func appendPluginPackages(files []companion.File, reg *plugin.Registry) ([]companion.File, error) {
+	packages, err := reg.SyncFiles()
 	if err != nil {
 		return nil, err
 	}
-	for _, b := range bundles {
-		dir := "Douyin/plugins/" + b.ID + "/"
-		files = append(files, companion.File{Path: dir + "manifest.json", Data: b.ManifestJSON})
-		for name, data := range b.Files {
-			files = append(files, companion.File{Path: dir + name, Data: data})
-		}
+	for rel, data := range packages {
+		files = append(files, companion.File{Path: rel, Data: data})
 	}
 	return files, nil
 }
 
-func companionPush(ctx context.Context, client *companion.Client, pluginIDs []string, reg *plugin.Registry, history []hub.Item) (companion.ImportResult, error) {
+func companionPush(ctx context.Context, client *companion.Client, pluginIDs []string, reg *plugin.Registry, history companion.HistorySync) (companion.ImportResult, error) {
 	info, err := client.Ping(ctx)
 	if err != nil {
 		return companion.ImportResult{}, err
@@ -93,14 +93,7 @@ func (a *app) companionClientPush(andPull bool) {
 		}
 	}
 	ids, reg := a.pluginIDs(), a.pluginReg
-	var history, bookmarks []hub.Item
-	var bookmarkRemoved map[string]time.Time
-	if a.hub != nil {
-		history = a.hub.Recent(0)
-		bookmarks = a.hub.Bookmarks()
-		bookmarkRemoved = a.hub.BookmarkRemovals()
-	}
-	hongguo := a.localHongguoHistoryFile()
+	history := a.localHistorySync()
 	a.comp.cli.syncing = true
 	a.comp.cli.lastErr = ""
 	a.comp.cli.syncSeq++
@@ -111,7 +104,7 @@ func (a *app) companionClientPush(andPull bool) {
 		res, err := companionPush(ctx, client, ids, reg, history)
 		var fetched fetchedCompanionBundle
 		if err == nil && andPull {
-			fetched, err = fetchCompanionBundle(ctx, client, peer, history, bookmarks, bookmarkRemoved, hongguo)
+			fetched, err = fetchCompanionBundle(ctx, client, peer, history)
 		}
 		a.post(func() {
 			a.comp.cli.syncing = false
